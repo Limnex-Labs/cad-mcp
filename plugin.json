@@ -1,0 +1,14 @@
+{
+  "name": "cad-mcp",
+  "displayName": "CAD MCP",
+  "version": "1.6.0",
+  "description": "Create, inspect, validate, and modify DXF or AutoCAD drawings with reusable CAD workflows.",
+  "suggestedPrompts": [
+    "Check the CAD environment before editing a drawing.",
+    "Create a DXF drawing from a structured plan.",
+    "Validate the current drawing before saving it."
+  ],
+  "author": {
+    "name": "CAD MCP Contributors"
+  }
+}

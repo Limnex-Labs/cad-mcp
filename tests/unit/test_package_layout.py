@@ -33,6 +33,19 @@ def test_portable_plugin_manifests_are_consistent():
     assert legacy["name"] == plugin["name"]
     assert legacy["version"] == plugin["version"]
 
+    agy_plugin = json.loads(
+        (PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8")
+    )
+    agy_mcp = json.loads(
+        (PLUGIN_ROOT / "mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert agy_plugin["name"] == plugin["name"]
+    assert agy_plugin["version"] == plugin["version"]
+    assert agy_mcp["mcpServers"]["cad-mcp"] == {
+        "command": "cad-mcp",
+        "args": [],
+    }
+
 
 def test_skill_and_examples_are_packaged():
     skill = PLUGIN_ROOT / "skills" / "cad-mcp"
@@ -45,6 +58,8 @@ def test_portable_files_do_not_embed_the_original_install_path():
     checked = [
         PLUGIN_ROOT / ".codex-plugin" / "plugin.json",
         PLUGIN_ROOT / ".mcp.json",
+        PLUGIN_ROOT / "plugin.json",
+        PLUGIN_ROOT / "mcp_config.json",
         REPO_ROOT / "README.md",
     ]
     checked.extend((REPO_ROOT / "docs").glob("*.md"))

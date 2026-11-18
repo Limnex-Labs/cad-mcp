@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cad-mcp": {
+      "command": "cad-mcp",
+      "args": []
+    }
+  }
+}
