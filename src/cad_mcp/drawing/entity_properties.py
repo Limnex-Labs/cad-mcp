@@ -304,13 +304,15 @@ def edit_entity_properties(backend, handle, properties, *, dry_run=True, mode):
         return {**result, "after": original, "verified": not dry_run,
                 "would_write": bool(changes)}
 
+    from cad_mcp.core.semantics import TRANSACTION_BACKEND
+
     snapshot, started = None, False
     filename = None
-    if mode == "dxf":
+    if mode == "dxf" and TRANSACTION_BACKEND.get() is not backend:
         snapshot = io.StringIO()
         filename = backend.doc.filename
         backend.doc.write(snapshot)
-    else:
+    elif mode == "acad":
         started = backend._begin_undo()
     try:
         planar_changes = {name: patch[name] for name in changes
@@ -336,7 +338,7 @@ def edit_entity_properties(backend, handle, properties, *, dry_run=True, mode):
             backend._commit_undo(started)
         return {**result, "after": after, "applied": True, "verified": True}
     except Exception as exc:
-        if mode == "dxf":
+        if snapshot is not None:
             snapshot.seek(0)
             backend.doc = ezdxf.read(snapshot)
             backend.doc.filename = filename

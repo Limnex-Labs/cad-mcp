@@ -8,13 +8,15 @@ identity; top-level model/paper space entities carry their own identity.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from functools import wraps
 import hashlib
 import io
 import json
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 import ezdxf
@@ -223,8 +225,9 @@ def _verify_metadata(backend, handle, expected, entity):
         raise semantic_error(f"图元 {handle} 的身份信息回读失败", "SEMANTIC_VERIFY_FAILED")
 
 
-def _transaction_state(backend):
-    entities = drawing_entities(backend)
+def _transaction_state(backend: Any, entities: dict[str, Any] | None = None) -> str:
+    if entities is None:
+        entities = drawing_entities(backend)
     state = {handle: [backend._entity_state_hash(entity), entity_metadata(backend, entity)]
              for handle, entity in entities.items()}
     dictionary = _dictionary(backend)
@@ -243,8 +246,44 @@ def _transaction_state(backend):
 
 
 @contextmanager
-def drawing_transaction(backend):
-    """One boundary for geometry, XData and object registration, without saving."""
+def _transform_transaction(backend: Any, entity: Any, before: dict[str, Any]) -> Iterator[None]:
+    """直线和圆的原地变换仅涉及 DXF 属性和 XData，保留原值用于失败恢复。"""
+    original = entity.dxf
+    xdata = entity.xdata
+    working_xdata = deepcopy(xdata)
+    entity.dxf = original.copy(entity)
+    entity.xdata = working_xdata
+    try:
+        yield
+    except Exception as exc:
+        exc.rollback_status = "failed_or_unverified"
+        try:
+            if entity.is_alive:
+                entity.dxf = original
+                entity.xdata = xdata
+                if entity.dxf is original and entity.xdata is xdata and drawing_entities(backend) == before:
+                    exc.rollback_status = "succeeded"
+        except Exception as verification_error:
+            exc.add_note(f"局部回滚核验失败：{verification_error}")
+        raise
+
+
+@contextmanager
+def drawing_transaction(
+    backend: Any, *, entities: dict[str, Any] | None = None,
+) -> Iterator[None]:
+    """保护几何、扩展数据和对象登记，失败时恢复或标记回滚未确认。
+
+    Args:
+        backend: 已绑定目标图纸的后端。
+        entities: 持有操作锁后采集的写前图元，仅用于原生事务的初始快照。
+
+    Yields:
+        在当前图纸执行一次操作，不自动保存。
+
+    Raises:
+        CadMcpError: 未能建立原生撤销组。操作失败时重新抛出带回滚状态的异常。
+    """
     acad = is_acad(backend)
     snapshot = None
     started = False
@@ -255,7 +294,7 @@ def drawing_transaction(backend):
     active = {name: getattr(backend, name, None) for name in
               ("active_layer", "active_textstyle", "active_dimstyle", "_environment_revision")}
     if acad:
-        before_state = _transaction_state(backend)
+        before_state = _transaction_state(backend, entities)
         started = backend._begin_undo()
         if not started:
             raise semantic_error("无法为语义操作建立独立撤销组，未执行写入", "SEMANTIC_TRANSACTION_REQUIRED")
@@ -325,9 +364,11 @@ def drawing_transaction(backend):
 # Every tool is classified before exposing it, including the compact gateway.
 # Future mutating tools fail registration unless deliberately classified here.
 TOPOLOGY_TOOLS = {"cad_fillet", "cad_chamfer"}
-CREATE_TOOLS = TOPOLOGY_TOOLS | {
-    "cad_draw_mline", "cad_trim", "cad_draw_rectangle", "cad_draw_circle",
-    "cad_draw_line", "cad_draw_arc", "cad_draw_polyline", "cad_draw_hatch",
+SINGLE_ENTITY_TOOLS = {
+    "cad_draw_rectangle", "cad_draw_circle", "cad_draw_line", "cad_draw_arc", "cad_draw_polyline",
+}
+CREATE_TOOLS = TOPOLOGY_TOOLS | SINGLE_ENTITY_TOOLS | {
+    "cad_draw_mline", "cad_trim", "cad_draw_hatch",
     "cad_fill_closed_boundary_solid", "cad_draw_text", "cad_draw_dimension",
     "cad_draw_dimension_at", "cad_draw_angular_dimension", "cad_draw_radius_dimension",
     "cad_draw_diameter_dimension", "cad_explode", "cad_join_polyline",
@@ -361,6 +402,19 @@ class _FailedResult(Exception):
     def __init__(self, result):
         self.result = result
         super().__init__("工具返回失败，撤销整个语义操作")
+
+
+def _created_handles(
+    name: str, payload: Any, before: dict[str, Any], after: dict[str, Any],
+) -> list[str]:
+    """单图元工具需核对返回句柄与实际增量，批量工具保持图纸中的原有顺序。"""
+    if name not in SINGLE_ENTITY_TOOLS:
+        return [handle for handle in after if handle not in before]
+    handle = payload.get("handle") if isinstance(payload, dict) else None
+    if (not isinstance(handle, str) or handle in before or handle not in after
+            or len(after) != len(before) + 1 or not before.keys() < after.keys()):
+        raise semantic_error("返回句柄与图纸新增图元不一致", "SEMANTIC_VERIFY_FAILED")
+    return [handle]
 
 
 def protect_tool(fn, *, read_only, settings, backend):
@@ -443,7 +497,14 @@ def protect_tool(fn, *, read_only, settings, backend):
                 if obj is None:
                     raise semantic_error(f"工程对象 {binding.object_id} 尚未登记", "SEMANTIC_NOT_FOUND")
             token = DIRECT_BACKEND.set(raw)
-            with drawing_transaction(raw):
+            target = None
+            if not is_acad(raw) and name in {"cad_move_entity", "cad_rotate_entity"}:
+                target = before.get(params.handle)
+            local = (type(target) in (ezdxf.entities.Line, ezdxf.entities.Circle)
+                     and target.dxf.owner == raw.msp.layout_key)
+            transaction = (_transform_transaction(raw, target, before) if local
+                           else drawing_transaction(raw, entities=before))
+            with transaction:
                 result = fn(params)
                 try:
                     payload = json.loads(result)
@@ -452,7 +513,11 @@ def protect_tool(fn, *, read_only, settings, backend):
                 if isinstance(payload, dict) and payload.get("ok") is False:
                     raise _FailedResult(result)
                 after = drawing_entities(raw)
-                new_handles = [h for h in after if h not in before]
+                if local:
+                    if after != before:
+                        raise semantic_error("单图元变换意外改变了图元集合", "SEMANTIC_VERIFY_FAILED")
+                    return result
+                new_handles = _created_handles(name, payload, before, after)
                 if name in CREATE_TOOLS and binding is not None:
                     operation = CadOperation(
                         kind=name, semantic_id=binding.object_id, role=binding.role,

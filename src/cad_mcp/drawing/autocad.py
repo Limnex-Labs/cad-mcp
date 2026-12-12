@@ -3301,13 +3301,30 @@ class AcadBackend(AcadLayoutMixin, AcadDwtMixin):
         return extend_native(self, subject_handle, boundary_handles, endpoint,
                              extend_edges=extend_edges, dry_run=dry_run)
 
-    def _find(self, handle: str):
+    def _find(self, handle: str) -> Any | None:
         """按句柄（十进制字符串）在模型空间查找图元。"""
         try:
             target = int(handle)
         except (ValueError, TypeError):
             return None
+        if target <= 0:
+            return None
+        try:
+            entity = self.doc.HandleToObject(format(target, "X"))
+            if entity is None or int(entity.Handle, 16) != target:
+                return None
+            if int(entity.OwnerID) != int(self.msp.ObjectID):
+                return None
+            owner = _ComRetryProxy._unwrap(entity.Document)
+            current = _ComRetryProxy._unwrap(self.doc)
+            if owner is current or owner._oleobj_ == current._oleobj_:
+                return entity
+            return None
+        except (AttributeError, pythoncom.com_error) as exc:
+            # 旧版接口可能缺少归属字段，回到已绑定的模型空间逐项确认。
+            _raise_scan_transport_error(exc)
         for i in range(self.msp.Count):
+            self._scan_checkpoint(i)
             e = self.msp.Item(i)
             if int(e.Handle, 16) == target:
                 return e
@@ -3319,9 +3336,11 @@ class AcadBackend(AcadLayoutMixin, AcadDwtMixin):
         if offset < 0 or not 1 <= limit <= 500:
             raise ValueError("offset 必须大于等于 0，limit 必须在 1 到 500 之间")
         rows = []
-        matched = 0
         has_more = False
-        for i in range(self.msp.Count):
+        start = 0 if layer else offset
+        matched = start
+        for i in range(start, self.msp.Count):
+            self._scan_checkpoint(i - start)
             e = self.msp.Item(i)
             if layer and e.Layer != layer:
                 continue

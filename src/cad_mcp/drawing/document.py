@@ -2222,13 +2222,17 @@ class CadDocument(DxfDwtMixin):
 
     def apply_operation_plan(self, plan, policy: str = "update_managed") -> Dict[str, Any]:
         """以 DXF 内存快照为事务边界执行完整操作计划。"""
+        from cad_mcp.core.semantics import TRANSACTION_BACKEND
+        from cad_mcp.core.transactions import execute_reconciled_plan
+
         self._check_doc()
+        if TRANSACTION_BACKEND.get() is self:
+            return execute_reconciled_plan(self, plan, policy)
         snapshot = io.StringIO()
         self.doc.write(snapshot)
         active_layer = self.active_layer
         active_textstyle = self.active_textstyle
         active_dimstyle = self.active_dimstyle
-        from cad_mcp.core.transactions import execute_reconciled_plan
         try:
             return execute_reconciled_plan(self, plan, policy)
         except Exception:
@@ -2294,13 +2298,20 @@ class CadDocument(DxfDwtMixin):
                        include_bounds: bool = False) -> Dict[str, Any]:
         """从模型空间索引 offset 开始分页返回，达到 limit 后停止扫描。"""
         self._check_doc()
+        entities = self.msp
         wanted_type = entity_type.upper() if entity_type else None
         matched = []
-        entities = list(self.msp)
         total = len(entities)
         i = min(offset, total)
         while i < total and len(matched) < limit:
             e = entities[i]
+            if not e.is_alive:
+                # 第三方操作可能仅销毁实体而未从布局摘除，按存活图元重算游标。
+                entities = [item for item in self.msp if item.is_alive]
+                total = len(entities)
+                matched.clear()
+                i = min(offset, total)
+                continue
             if layer and e.dxf.layer != layer:
                 i += 1
                 continue
