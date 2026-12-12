@@ -8,6 +8,7 @@ import re
 import tempfile
 
 from cad_mcp.core.runtime import CadMcpError
+from cad_mcp.drawing.native_inputs import validate_request
 
 
 TOL = 1e-7
@@ -28,25 +29,6 @@ def set_short_variable(document, name, value):
     document.SetVariable(name, VARIANT(pythoncom.VT_I2, value))
     if int(document.GetVariable(name)) != value:
         raise RuntimeError(f"系统变量 {name} 写后回读不一致")
-
-
-def validate_request(subject_handle, boundary_handles, endpoint, extend_edges, dry_run):
-    def handle(value):
-        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,40}", value) or int(value) <= 0:
-            raise ValueError("句柄必须是正整数的十进制字符串")
-        return str(int(value))
-
-    subject = handle(subject_handle)
-    if not isinstance(boundary_handles, list) or not 1 <= len(boundary_handles) <= 100:
-        raise ValueError("boundary_handles 必须包含 1–100 个边界句柄")
-    boundaries = [handle(item) for item in boundary_handles]
-    if len(set(boundaries)) != len(boundaries) or subject in boundaries:
-        raise ValueError("边界不能重复，也不能包含目标实体本身")
-    if endpoint not in {"start", "end"}:
-        raise ValueError("endpoint 必须是 start 或 end")
-    if type(extend_edges) is not bool or type(dry_run) is not bool:
-        raise ValueError("extend_edges 和 dry_run 必须是布尔值")
-    return subject, boundaries
 
 
 def _numbers(values):

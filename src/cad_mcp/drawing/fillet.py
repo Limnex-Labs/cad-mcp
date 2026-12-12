@@ -5,47 +5,13 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from typing import Annotated, Literal
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cad_mcp.core.geometry import MAX_DRAWING_SCAN_ENTITIES
+from cad_mcp.drawing.native_inputs import FilletInput
 
 
-Finite = Annotated[float, Field(allow_inf_nan=False, strict=True)]
-Point = tuple[Finite, Finite, Finite]
 KINDS = {"AcDbLine": "LINE", "AcDbArc": "ARC", "AcDbCircle": "CIRCLE",
          "AcDbPolyline": "LWPOLYLINE"}
-
-
-class FilletInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    mode: Literal["pair", "polyline"] = Field(default="pair", description="pair=两次拾取；polyline=整条二维多段线")
-    handles: list[str] = Field(min_length=1, max_length=2, description="模型空间图元的十进制句柄；pair 两项，polyline 一项")
-    pick_points: list[Point] | None = Field(default=None, min_length=2, max_length=2,
-        description="pair 必填，与 handles 对应的 WCS [x,y,z] 拾取位置（mm）；决定保留侧或多段线线段")
-    radius: Finite = Field(ge=0, description="圆角半径，mm；0 为尖角连接或去除多段线圆角")
-    trim: bool = Field(default=True, strict=True, description="是否修剪/延伸原图元到圆角端点")
-    dry_run: bool = Field(default=True, strict=True, description="默认仅预检；false 才执行原生 FILLET，不自动保存")
-
-    @field_validator("handles")
-    @classmethod
-    def decimal_handles(cls, values):
-        if any(not re.fullmatch(r"[0-9]{1,40}", value) or int(value) <= 0 for value in values):
-            raise ValueError("handles 必须是正整数的十进制字符串")
-        return [str(int(value)) for value in values]
-
-    @model_validator(mode="after")
-    def selection(self):
-        if self.mode == "pair":
-            if len(self.handles) != 2 or self.pick_points is None:
-                raise ValueError("pair 模式需要两个句柄和两个拾取位置")
-            if self.handles[0] == self.handles[1] and self.pick_points[0] == self.pick_points[1]:
-                raise ValueError("同一多段线必须拾取不同线段")
-        elif len(self.handles) != 1 or self.pick_points is not None:
-            raise ValueError("polyline 模式需要一个句柄，不传 pick_points")
-        return self
 
 
 def _model_entities(backend):

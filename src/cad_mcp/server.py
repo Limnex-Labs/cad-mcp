@@ -36,9 +36,9 @@ from cad_mcp.drawing.document import (
     LAYER_FILL,
 )
 from cad_mcp.drawing.entity_properties import EntityPropertyPatch
-from cad_mcp.drawing.fillet import FilletInput as NativeFilletInput
-from cad_mcp.drawing.chamfer import ChamferRequest
-from cad_mcp.drawing.native_extend import validate_request as validate_extend_request
+from cad_mcp.drawing.native_inputs import (
+    ChamferRequest, FilletInput as NativeFilletInput, validate_request as validate_extend_request,
+)
 from cad_mcp.core.geometry import (
     MAX_TABLE_COLUMNS,
     MAX_TABLE_ROWS,
@@ -47,7 +47,6 @@ from cad_mcp.core.geometry import (
     validate_diameter_dimension,
     validate_table_data,
 )
-from cad_mcp.drawing.autocad import AcadBackend
 from cad_mcp.drawing.hatch_regions import validate_handles
 from cad_mcp.core.compiler import ModelValidationError, compile_environment_model
 from cad_mcp.core.contracts import (
@@ -255,6 +254,10 @@ class _AcadLockProxy:
 def _create_backend(mode: str):
     """按模式创建绘图后端：acad=默认模式，直接操控本地 AutoCAD；dxf=文件模式，无需 CAD。"""
     if mode == "acad":
+        try:
+            from cad_mcp.drawing.autocad import AcadBackend
+        except (ImportError, OSError) as exc:
+            raise UnsupportedModeError("无法加载 AutoCAD 组件，请检查 Windows 和 pywin32 环境") from exc
         return _AcadLockProxy(AcadBackend(DRAWINGS_DIR))
     return CadDocument(DRAWINGS_DIR)
 
@@ -273,7 +276,8 @@ def _raw_backend(backend):
 
 
 def _backend_mode(backend) -> str:
-    return "acad" if isinstance(_raw_backend(backend), AcadBackend) else "dxf"
+    native = sys.modules.get("cad_mcp.drawing.autocad")
+    return "acad" if native and isinstance(_raw_backend(backend), native.AcadBackend) else "dxf"
 
 
 def _backend_has_open_drawing(backend) -> bool:

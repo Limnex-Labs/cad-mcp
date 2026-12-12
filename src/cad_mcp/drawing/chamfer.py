@@ -4,67 +4,16 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Annotated, Literal
-
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cad_mcp.core.geometry import MAX_DRAWING_SCAN_ENTITIES
 from cad_mcp.drawing.autocad import _bounded_com_scan, _refresh_com_dispatch
+from cad_mcp.drawing.native_inputs import (
+    ChamferModel as ChamferModel, ChamferPair as ChamferPair, ChamferPick as ChamferPick,
+    ChamferPolyline as ChamferPolyline, ChamferRequest, Target as Target,
+)
 
 
 TOL = 1e-6
-Number = Annotated[float, Field(allow_inf_nan=False, strict=True)]
-Point = tuple[Number, Number, Number]
-Handle = Annotated[str, Field(pattern=r"^[0-9]{1,40}$")]
-
-
-class ChamferModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-
-class ChamferPick(ChamferModel):
-    handle: Handle = Field(description="模型空间实体的十进制句柄")
-    point: Point = Field(description="WCS 毫米 [x,y,z]；在线上且位于要保留的一侧，用于确定方向或多段线线段")
-
-
-class ChamferPair(ChamferModel):
-    mode: Literal["pair"] = Field(default="pair", description="目标选择类别：pair 为两个拾取，polyline 为整条多段线")
-    first: ChamferPick = Field(description="第一侧实体句柄及 WCS 拾取点，决定第一侧距离的含义")
-    second: ChamferPick = Field(description="第二侧实体句柄及 WCS 拾取点，决定第二侧距离的含义")
-
-
-class ChamferPolyline(ChamferModel):
-    mode: Literal["polyline"] = Field(default="polyline", description="目标选择类别：pair 为两个拾取，polyline 为整条多段线")
-    handle: Handle = Field(description="整体倒角的二维多段线十进制句柄")
-
-
-Target = Annotated[ChamferPair | ChamferPolyline, Field(discriminator="mode")]
-
-
-class ChamferRequest(ChamferModel):
-    targets: list[Target] = Field(min_length=1, max_length=20, description="依次处理的对象组；整体倒角或两对象/同一多段线相邻直线段")
-    method: Literal["distance", "angle"] = Field(default="distance", description="倒角尺寸方式：distance 为两侧距离，angle 为第一侧距离加角度")
-    distance1: Number = Field(ge=0, description="第一侧倒角距离或角度方式的长度，毫米；距离方式双零表示尖角")
-    distance2: Number | None = Field(default=None, ge=0, description="距离方式的第二侧距离；省略等于 distance1")
-    angle: Number | None = Field(default=None, ge=0, lt=180, description="角度方式：相对第一侧的倒角角度，度；须小于所选夹角的补角")
-    trim: bool = Field(default=True, strict=True, description="true 修剪/延伸原线；false 保留原线")
-    dry_run: bool = Field(default=True, strict=True, description="默认零写入预览；false 执行并验证，不保存图纸")
-
-    @model_validator(mode="after")
-    def method_parameters(self):
-        if self.method == "distance":
-            if self.angle is not None:
-                raise ValueError("距离方式不能同时指定 angle")
-        elif self.distance2 is not None or self.angle is None:
-            raise ValueError("角度方式必须指定 angle，且不能指定 distance2")
-        elif (self.distance1 == 0) != (self.angle == 0):
-            raise ValueError("角度方式长度和角度必须同时大于零，或同时为零以形成尖角")
-        for target in self.targets:
-            handles = ([target.handle] if target.mode == "polyline" else
-                       [target.first.handle, target.second.handle])
-            if any(int(h) <= 0 for h in handles):
-                raise ValueError("句柄必须为正整数的十进制字符串")
-        return self
 
 
 def fresh_com(obj):
