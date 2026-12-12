@@ -291,8 +291,9 @@ def _policy(name, arguments, full_registry):
 
 def install_isolated_execution(mcp, full_registry, *, mode):
     """Keep registered schemas and results; only replace the execution functions."""
-    supervisor = ToolProcessSupervisor(mode=mode, tool_count=len(full_registry))
-    for tool in mcp._tool_manager.list_tools():
+    exposed = mcp._tool_manager.list_tools()
+    supervisor = ToolProcessSupervisor(mode=mode, tool_count=len(exposed))
+    for tool in exposed:
         def make_dispatch(name):
             async def dispatch(**kwargs):
                 target = name

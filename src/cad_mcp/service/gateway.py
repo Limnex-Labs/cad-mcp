@@ -6,6 +6,7 @@ from mcp.types import CallToolResult
 from pydantic import Field, ValidationError
 from typing import Any, Dict, Optional
 from cad_mcp.service.registry import ToolInput, mcp
+from cad_mcp.toolsets import select_tools
 from cad_mcp.service.runtime import _fail, _ok
 
 
@@ -87,23 +88,15 @@ async def _gateway_call(params: GatewayCallParams) -> CallToolResult | str:
 
 
 def _configure_tool_exposure() -> None:
-    """Keep the full tool surface by default; expose a compact gateway for WebCodex."""
-    global _FULL_TOOL_REGISTRY
-
-    _FULL_TOOL_REGISTRY = {
-        tool.name: tool
-        for tool in mcp._tool_manager.list_tools()
-    }
+    """启动时选择直接可用的工具，只有 webcodex 注册转发入口。"""
+    available = {tool.name: tool for tool in mcp._tool_manager.list_tools()}
     requested = os.environ.get(_TOOLSET_ENV, "").strip().casefold()
-    if requested in {"", "all"}:
-        return
-    if requested != "webcodex":
-        raise ValueError(
-            f"{_TOOLSET_ENV}={requested!r} 无效；可选值: all, webcodex"
-        )
-
-    for name in sorted(_FULL_TOOL_REGISTRY):
+    selected = select_tools(requested, available)
+    _FULL_TOOL_REGISTRY.update(available)
+    for name in sorted(available.keys() - selected):
         mcp._tool_manager.remove_tool(name)
+    if requested != "webcodex":
+        return
 
     mcp.add_tool(
         _gateway_list,

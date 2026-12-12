@@ -8,6 +8,7 @@ import os
 import sys
 from typing import Optional, Sequence
 
+from cad_mcp.toolsets import TOOLSETS
 from cad_mcp.config import (
     CONFIG_FIELDS,
     ConfigError,
@@ -68,8 +69,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         run_server()
         return 0
     if arguments[0] == "--toolset":
-        if len(arguments) != 2 or arguments[1] not in {"all", "webcodex"}:
-            print("配置错误: --toolset 可选值为 all 或 webcodex", file=sys.stderr)
+        if len(arguments) != 2 or arguments[1] not in TOOLSETS:
+            print("配置错误: --toolset 可选值为 " + ", ".join(TOOLSETS), file=sys.stderr)
             return 2
         os.environ["CAD_MCP_TOOLSET"] = arguments[1]
         from cad_mcp.server import main as run_server
