@@ -2,20 +2,14 @@
 
 ## 调用链路
 
-```text
-Codex / MCP 客户端
-        |
-        v
-.mcp.json -> cad-mcp 命令 -> MCP 主进程（超时监控）
-                                      |
-                                      v
-                           常驻工作子进程（串行执行）
-                                      |
-                         +------------+------------+
-                         |                         |
-                         v                         v
-                    DXF 后端                 AutoCAD COM 后端
-                    ezdxf                   已运行的 AutoCAD
+```mermaid
+flowchart TD
+    client["MCP 客户端"] --> cli["cad-mcp 命令"]
+    cli --> server["MCP 主进程 · 工具预设与超时监控"]
+    server --> worker["常驻工作进程 · 串行执行"]
+    worker --> dxf["DXF 后端 · ezdxf"]
+    worker --> acad["AutoCAD 后端 · Windows COM"]
+    acad --> app["已运行的 AutoCAD"]
 ```
 
 MCP 客户端只调用已安装到 `PATH` 的 `cad-mcp` 命令，所以仓库可以位于任意目录。
@@ -29,6 +23,9 @@ MCP 客户端只调用已安装到 `PATH` 的 `cad-mcp` 命令，所以仓库可
 - `.agents/plugins/marketplace.json`：将仓库登记为 Codex 本地插件市场。
 - `.codex-plugin/plugin.json`：插件身份、版本和内置组件声明。
 - `.mcp.json`：将 MCP 名称映射到 `cad-mcp` 命令。
+- `src/cad_mcp/server.py` 负责装配服务和兼容旧导入路径，`toolsets.py` 定义[工具预设](configuration.md#工具暴露模式)。
+- `src/cad_mcp/service` 管理后端会话、工具注册、写入保护和网关转发。
+- `src/cad_mcp/tools` 按文档、绘图、样式、编辑、图块、工程、布局和 DWT 分组定义工具。
 - `src/cad_mcp/core`：契约、校验、事务、注册表和运行时诊断。
 - `src/cad_mcp/drawing`：DXF 文档与 AutoCAD 后端。
 - `src/cad_mcp/dwt`：DraftingProfile 2.0 和 DWT 工作流。
@@ -51,6 +48,15 @@ JSON-lines 协议串行调用原工具。图纸对象、COM 引用、配置缓�
 发送也放在可被工作进程结束打断的后台线程中，避免大请求堵住输入管道。请求编号和每代
 工作进程的独立响应队列防止接收过期结果。失效时只结束拥有的 Python 子进程，不自动
 保存、撤销或关闭 CAD；写入结果未知会持续阻止写操作，直至人工核对后重启 MCP。
+
+## 后端加载
+
+`drawing/document.py` 和 `drawing/autocad.py` 分别保留 `CadDocument` 与 `AcadBackend` 入口。
+两者按会话、编辑和元数据拆分实现，文件名约束共用 `drawing/file_names.py`。
+圆角、倒角和延伸的参数模型位于 `drawing/native_inputs.py`，注册工具时无需导入 COM。
+
+DXF 模式可以独立启动。切换至 `acad` 时才加载原生后端，组件不可用时返回
+`UNSUPPORTED_MODE` 并保留原后端。Windows 版 MCP SDK 的子进程管理仍需要 pywin32。
 
 ## AutoCAD 进程边界
 

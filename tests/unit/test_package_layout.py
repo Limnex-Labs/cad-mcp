@@ -1,12 +1,16 @@
 import json
 from pathlib import Path
+import tomllib
+
+from cad_mcp import __version__, cli
+from cad_mcp.core.runtime import SERVER_VERSION
 
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PLUGIN_ROOT
 
 
-def test_portable_plugin_manifests_are_consistent():
+def test_portable_plugin_manifests_are_consistent() -> None:
     plugin = json.loads(
         (PLUGIN_ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
     )
@@ -23,9 +27,12 @@ def test_portable_plugin_manifests_are_consistent():
         "command": "cad-mcp",
         "args": [],
     }
+    assert marketplace["plugins"][0]["name"] == plugin["name"]
     source = marketplace["plugins"][0]["source"]["path"]
     assert (REPO_ROOT / source).resolve() == PLUGIN_ROOT
-    assert (PLUGIN_ROOT / "pyproject.toml").is_file()
+    project = tomllib.loads((PLUGIN_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["version"] == __version__ == SERVER_VERSION == plugin["version"]
+    assert project["scripts"][plugin["name"]] == f"{cli.__name__}:{cli.main.__name__}"
     legacy = json.loads(
         (REPO_ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
     )["plugins"][0]
@@ -47,14 +54,14 @@ def test_portable_plugin_manifests_are_consistent():
     }
 
 
-def test_skill_and_examples_are_packaged():
+def test_skill_and_examples_are_packaged() -> None:
     skill = PLUGIN_ROOT / "skills" / "cad-mcp"
     assert (skill / "SKILL.md").is_file()
     for example in (skill / "examples").glob("*.json"):
         json.loads(example.read_text(encoding="utf-8"))
 
 
-def test_portable_files_do_not_embed_the_original_install_path():
+def test_portable_files_do_not_embed_the_original_install_path() -> None:
     checked = [
         PLUGIN_ROOT / ".codex-plugin" / "plugin.json",
         PLUGIN_ROOT / ".mcp.json",

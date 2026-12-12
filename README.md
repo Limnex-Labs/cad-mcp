@@ -148,6 +148,10 @@ cad-mcp config set log-dir "D:\CAD-Logs"
 cad-mcp config set mode acad
 ```
 
+服务默认提供全部工具。可用 `cad-mcp --toolset review` 启动审图预设，也可通过
+`CAD_MCP_TOOLSET` 选择 `basic`、`engineering`、`layout` 或 `webcodex`。
+各预设的可用操作和限制见[工具暴露模式](docs/configuration.md#工具暴露模式)。
+
 用户配置默认保存在 `~/.cad-mcp/config.json`，不会提交到 GitHub。配置优先级和环境变量
 说明见 [配置指南](docs/configuration.md)。
 

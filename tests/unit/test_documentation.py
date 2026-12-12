@@ -15,6 +15,7 @@ from cad_mcp.core.contracts import EnvironmentModel
 from cad_mcp.dwt.contracts import DraftingProfileV2
 from cad_mcp.engineering.block_audit import BlockAuditManifest
 from cad_mcp.engineering.templates import TemplateManifest
+from cad_mcp.toolsets import PRESETS, TOOLSETS
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,15 @@ def test_generated_tool_docs_match_runtime():
     snapshot = json.loads(outputs[ROOT / "docs/tool-schemas.json"])
     assert snapshot["tool_count"] == len(server._FULL_TOOL_REGISTRY)
     assert {t["name"] for t in snapshot["tools"]} == set(server._FULL_TOOL_REGISTRY)
+
+
+def test_documented_toolset_sizes() -> None:
+    text = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
+    sizes = {name: len(names) for name, names in PRESETS.items()}
+    sizes.update(all=len(server._FULL_TOOL_REGISTRY), webcodex=3)
+    assert sizes.keys() == set(TOOLSETS)
+    for name, count in sizes.items():
+        assert f"| `{name}` | {count} |" in text
 
 
 def test_markdown_local_links_and_anchors():

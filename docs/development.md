@@ -113,9 +113,21 @@ try {
 
 ## GitHub Actions
 
-`.github/workflows/ci.yml` 在 push 和 pull request 时使用 Windows 与 Python 3.12 运行
-测试并执行 `uv build --wheel`。构建步骤只验证 wheel 完整性，不上传或发布任何构建
-产物。
+`.github/workflows/ci.yml` 在 push 和 pull request 时触发，所有任务均禁用 AutoCAD 实机测试。
+
+- Windows 使用 Python 3.11、3.12、3.13、3.14 分别运行离线回归，3.12 另做 wheel 构建，不上传产物。
+- Ubuntu 使用 Python 3.12 校验工具参考、参数快照和插件清单，并在没有 win32com 的环境中验证 DXF 文件往返与四个预设的 stdio 调用。
+- 性能回归随 Windows 套件运行。`tests/unit/test_drawing_performance.py` 检查分页访问量、句柄查询和事务快照次数，避免依赖机器速度。
+- `tests/unit/test_package_layout.py` 核对项目、运行时和插件版本，以及 MCP 启动命令和 Python 入口。修改工具预设时还需同步[配置表](configuration.md#工具暴露模式)，文档测试会校验工具数量。
+
+可单独运行与 Ubuntu 任务相同的静态检查，首次运行需要 uv 获取指定版本的 Ruff 和 mypy。
+
+```powershell
+pwsh -File ./scripts/quality.ps1
+```
+
+Ruff 对 `src`、`tests`、`tools` 检查未定义名称和控制流等错误，对服务装配、工具域、后端拆分模块等追加默认规则。
+mypy 按 Python 3.11 严格检查 CLI、配置、工具预设、文件名约束和插件清单测试，跳过未列入范围的导入模块。扩大检查范围时更新脚本中的文件列表。
 
 ## 文档要求
 

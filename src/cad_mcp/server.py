@@ -8,10 +8,10 @@ from cad_mcp.core.runtime import setup_logging
 from cad_mcp.core.semantics import DIRECT_BACKEND
 from cad_mcp.service import gateway, registry, runtime
 from cad_mcp.service.registry import mcp
-from cad_mcp.service.runtime import _detect_mode as _backend_mode
 from cad_mcp.tools import blocks, document, drawing, dwt, editing, engineering, layout, styles
 
 
+_backend_mode = runtime._detect_mode
 _MODULES = (runtime, registry, gateway, document, drawing, styles, editing, blocks, engineering, layout, dwt)
 
 
