@@ -1,6 +1,7 @@
 """Regressions for the failures recorded by the 2026-10-22 live validation."""
 
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -87,6 +88,25 @@ def test_pdf_without_identified_driver_defect_is_unchanged(tmp_path):
     path = tmp_path / "normal.pdf"
     path.write_bytes(b"%PDF-1.7\nnormal fixture\n%%EOF\n")
     assert repair_autocad_metadata(path) is False
+
+
+def test_metadata_uses_native_variant_arrays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    import pythoncom
+    from cad_mcp.core.registry import XDATA_APP_NAME, unpack_metadata
+    from cad_mcp.drawing.autocad import AcadBackend
+
+    backend = AcadBackend(tmp_path)
+    backend.doc = Mock()
+    monkeypatch.setattr(backend, "_check_doc", lambda: None)
+    backend.set_entity_metadata("255", {"entity_uid": "sample"})
+    backend.doc.HandleToObject.assert_called_once_with("FF")
+    codes, values = backend.doc.HandleToObject.return_value.SetXData.call_args.args
+    assert codes.varianttype == pythoncom.VT_ARRAY | pythoncom.VT_I2
+    assert values.varianttype == pythoncom.VT_ARRAY | pythoncom.VT_VARIANT
+    assert codes.value[0] == 1001 and values.value[0] == XDATA_APP_NAME
+    assert unpack_metadata(values.value[1:]) == {"entity_uid": "sample"}
 
 
 def test_block_arrays_pass_raw_dispatch_pointers(monkeypatch):

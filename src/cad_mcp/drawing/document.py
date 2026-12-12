@@ -8,22 +8,21 @@ CAD 绘图核心库 — 封装 ezdxf，提供 AutoCAD 平面图绘制能力。
 保证与 COM 后端（cad_acad.py）输出格式一致。
 """
 
-import io
-import hashlib
 import math
-import os
-import tempfile
-from uuid import uuid4
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Sequence, Tuple
 
-import ezdxf
 from ezdxf import bbox
 from ezdxf.enums import TextEntityAlignment
-from ezdxf.math import offset_vertices_2d
 from ezdxf.tools import pattern as hatch_patterns
 
-from cad_mcp.dwt.contracts import build_drawing_settings_payload
+from cad_mcp.drawing.dxf_editing import DxfEditingMixin
+from cad_mcp.drawing.dxf_metadata import DxfMetadataMixin
+from cad_mcp.drawing.dxf_session import (
+    DxfSessionMixin, LAYER_COLORS as LAYER_COLORS, LAYER_DIM, LAYER_FILL as LAYER_FILL,
+    LAYER_FURNITURE as LAYER_FURNITURE, LAYER_TEXT as LAYER_TEXT, LAYER_WALL,
+    UNIT_MM as UNIT_MM,
+)
 from cad_mcp.dwt.dxf import DxfDwtMixin
 from cad_mcp.core.geometry import (
     MAX_DRAWING_ISSUES,
@@ -31,41 +30,12 @@ from cad_mcp.core.geometry import (
     join_polyline_parts,
     scan_line_circle_issues,
     trim_polyline_detailed,
-    validate_bulk_creation,
     validate_closed_polygon,
     validate_diameter_dimension,
     validate_hatch_parameters,
     validate_table_data,
 )
-from cad_mcp.core.registry import (
-    XDATA_APP_NAME,
-    ManagedEntityRecord,
-    canonical_json,
-    pack_metadata,
-    unpack_metadata,
-)
-from cad_mcp.core.runtime import CadMcpError, health_metadata
-from cad_mcp.core.open_paths import resolve_open_drawing_path
 from cad_mcp.drawing.hatch_regions import fill_dxf_region
-
-# 单位常量（ezdxf $INSUNITS）：4 = 毫米
-UNIT_MM = 4
-
-# 预设图层
-LAYER_WALL = "WALL"
-LAYER_DIM = "DIM"
-LAYER_FURNITURE = "FURNITURE"
-LAYER_TEXT = "TEXT"
-LAYER_FILL = "FILL"
-
-# 预设图层颜色（AutoCAD 索引色号）
-LAYER_COLORS = {
-    LAYER_WALL: 7,       # 白/黑
-    LAYER_DIM: 2,        # 黄
-    LAYER_FURNITURE: 5,  # 蓝
-    LAYER_TEXT: 4,       # 青
-    LAYER_FILL: 6,       # 品红
-}
 
 Point = Tuple[float, float]
 
@@ -78,15 +48,7 @@ PAPER_SIZES = {
     "A4": (297, 210),
 }
 
-_WINDOWS_RESERVED_NAMES = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{index}" for index in range(1, 10)),
-    *(f"LPT{index}" for index in range(1, 10)),
-}
-_WINDOWS_INVALID_FILENAME_CHARS = set('<>:"/\\|?*')
-
-
-class CadDocument(DxfDwtMixin):
+class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixin):
     """封装一个 DXF 绘图文档的常用操作。"""
 
     def __init__(self, drawings_dir: Path):
@@ -100,264 +62,6 @@ class CadDocument(DxfDwtMixin):
         self.active_dimstyle: str = "Standard"
         self._drawings: Dict[str, Dict[str, Any]] = {}
         self.drawing_id: Optional[str] = None
-
-    _SESSION_FIELDS = ("doc", "msp", "current_path", "active_layer",
-                       "active_textstyle", "active_dimstyle", "_environment_revision")
-
-    def _stash_drawing(self):
-        if self.drawing_id is not None:
-            self._drawings[self.drawing_id] = {
-                name: getattr(self, name, None) for name in self._SESSION_FIELDS}
-
-    @staticmethod
-    def _path_key(path):
-        return os.path.normcase(str(Path(path).resolve()))
-
-    def _opened_at(self, path):
-        self._stash_drawing()
-        key = self._path_key(path)
-        return next((identity for identity, state in self._drawings.items()
-                     if self._path_key(state["current_path"]) == key), None)
-
-    def list_drawings(self):
-        """List retained in-memory drawings without saving any of them."""
-        self._stash_drawing()
-        return [{"drawing_id": identity, "path": str(state["current_path"]),
-                 "active": identity == self.drawing_id, "entity_count": len(state["msp"])}
-                for identity, state in self._drawings.items()]
-
-    def activate_drawing(self, drawing_id):
-        if drawing_id not in self._drawings:
-            raise ValueError("图纸 ID 不存在或已经关闭")
-        self._stash_drawing()
-        self.drawing_id = drawing_id
-        for name, value in self._drawings[drawing_id].items():
-            setattr(self, name, value)
-        return {"drawing_id": drawing_id, "path": str(self.current_path)}
-
-    # ---------- 路径安全 ----------
-
-    def _safe_path(self, filename: str) -> Path:
-        """验证单个 DXF 文件名，并将结果限定在图纸目录内。"""
-        if not isinstance(filename, str):
-            raise ValueError("文件名必须是字符串")
-        name = filename
-        if (not name or name in {".", ".."} or Path(name).name != name
-                or name[-1] in {" ", "."}
-                or any(char in _WINDOWS_INVALID_FILENAME_CHARS or ord(char) < 32
-                       for char in name)
-                or len(name.encode("utf-16-le")) // 2 > 255):
-            raise ValueError(f"文件名非法: {filename}")
-        device_name = name.split(".", 1)[0].rstrip(" .").upper()
-        if device_name in _WINDOWS_RESERVED_NAMES:
-            raise ValueError(f"文件名使用了 Windows 保留名称: {filename}")
-        candidate = self.drawings_dir / name
-        if not candidate.suffix:
-            candidate = candidate.with_suffix(".dxf")
-        elif candidate.suffix.lower() != ".dxf":
-            raise ValueError(f"DXF 模式只接受 .dxf 文件名: {filename}")
-        if len(candidate.name.encode("utf-16-le")) // 2 > 255:
-            raise ValueError(f"文件名过长: {filename}")
-        root = self.drawings_dir.resolve()
-        path = candidate.resolve()
-        if not path.is_relative_to(root):
-            raise ValueError(f"文件名非法: {filename}")
-        return path
-
-    @staticmethod
-    def _handle_str(handle_hex: str) -> str:
-        """统一句柄显示：十六进制 → 十进制字符串。"""
-        return str(int(handle_hex, 16))
-
-    # ---------- 文档管理 ----------
-
-    @staticmethod
-    def _save_verified(doc: ezdxf.document.Drawing, path: Path, *, overwrite: bool) -> None:
-        """在目标目录完整写出并重新打开 DXF，验证通过后再发布。"""
-        original = doc.filename
-        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".dxf", delete=False) as stream:
-            temporary = Path(stream.name)
-        try:
-            doc.saveas(temporary)
-            ezdxf.readfile(temporary)
-            if overwrite:
-                temporary.replace(path)
-            elif os.name == "nt":
-                # Windows 的重命名在目标已存在时失败，避免覆盖并发创建的文件。
-                temporary.rename(path)
-            else:
-                os.link(temporary, path)
-            doc.filename = str(path)
-        except Exception:
-            doc.filename = original
-            raise
-        finally:
-            temporary.unlink(missing_ok=True)
-
-    def new_drawing(self, filename: str,
-                    template_path: Optional[str] = None) -> Dict[str, Any]:
-        """新建空白 DXF；DWT 模板只属于 acad 模式。"""
-        if template_path:
-            raise ValueError("template_path 仅适用于 acad 模式；dxf 模式不能加载 .dwt 模板")
-        path = self._safe_path(filename)
-        opened = self._opened_at(path)
-        if opened is not None:
-            return {"message": "已复用打开的图纸，保留未保存修改", "mode": "dxf",
-                    **self.activate_drawing(opened)}
-        if path.suffix.lower() != ".dxf":
-            path = path.with_suffix(".dxf")
-        if path.exists():
-            raise ValueError(f"文件已存在: {path.name}（如需修改请用打开图纸）")
-        doc = ezdxf.new("R2010", setup=True)
-        doc.encoding = "utf-8"               # 中文文字不乱码
-        doc.header["$INSUNITS"] = UNIT_MM    # 毫米
-        # 中文字体样式：gbenor.shx 正体 + gbcbig.shx 大字体，AutoCAD 打开时中文不乱码
-        if "GB" not in doc.styles:
-            doc.styles.new("GB", dxfattribs={"font": "gbenor.shx", "bigfont": "gbcbig.shx"})
-        doc.header["$TEXTSTYLE"] = "GB"
-        for name, color in LAYER_COLORS.items():
-            if name not in doc.layers:
-                doc.layers.add(name, color=color)
-        # Prepare and persist the new drawing before changing the active session.
-        self._save_verified(doc, path, overwrite=False)
-        self._stash_drawing()
-        self.drawing_id = uuid4().hex
-        self._environment_revision = None
-        self.doc = doc
-        self.msp = doc.modelspace()
-        self.current_path = path
-        self.active_layer = LAYER_WALL
-        self.active_textstyle = "GB"
-        self.active_dimstyle = "Standard"
-        self._stash_drawing()
-        message = f"已保存: {self.current_path}"
-        return {
-            "drawing_id": self.drawing_id,
-            "message": message,
-            "path": str(self.current_path),
-            "mode": "dxf",
-            "template_path": None,
-            "template_source": "ezdxf_r2010",
-        }
-
-    def open_drawing(self, filename: str) -> str:
-        """打开已有 DXF 图纸。"""
-        path = resolve_open_drawing_path(
-            filename,
-            allowed_suffixes=(".dxf",),
-            resolve_filename=self._safe_path,
-        )
-        opened = self._opened_at(path)
-        if opened is not None:
-            self.activate_drawing(opened)
-            return f"已切换到 {path.name}，保留内存中的 {len(self.msp)} 个图元"
-        doc = ezdxf.readfile(path)
-        self._stash_drawing()
-        self.drawing_id = uuid4().hex
-        self._environment_revision = None
-        self.doc = doc
-        self.msp = self.doc.modelspace()
-        self.current_path = path
-        self.active_layer = self.doc.header.get("$CLAYER", LAYER_WALL)
-        self.active_textstyle = self.doc.header.get("$TEXTSTYLE", "GB")
-        self.active_dimstyle = self.doc.header.get("$DIMSTYLE", "Standard")
-        self._stash_drawing()
-        return f"已打开 {path.name}，共 {len(self.msp)} 个图元"
-
-    def save(self) -> str:
-        """保存当前图纸。"""
-        self._check_doc()
-        self._save_verified(self.doc, self.current_path, overwrite=True)
-        return f"已保存: {self.current_path}"
-
-    def close_drawing(self, save: bool = False) -> str:
-        """显式保存或放弃当前内存文档，然后释放 DXF 后端状态。"""
-        if self.doc is None:
-            return "当前没有打开的 DXF 图纸"
-        path = self.current_path
-        if save:
-            self.save()
-        self._drawings.pop(self.drawing_id, None)
-        self.drawing_id = None
-        self.doc = None
-        self.msp = None
-        self.current_path = None
-        self.active_layer = LAYER_WALL
-        self.active_textstyle = "GB"
-        self.active_dimstyle = "Standard"
-        self._environment_revision = None
-        if self._drawings:
-            self.activate_drawing(next(reversed(self._drawings)))
-        action = "已保存并关闭" if save else "已放弃内存修改并关闭"
-        return f"{action}: {path}"
-
-    def save_as(self, filename: str, overwrite: bool = False) -> Dict[str, Any]:
-        """把当前 DXF 另存到受控图纸目录，不允许静默覆盖。"""
-        self._check_doc()
-        path = self._safe_path(filename)
-        opened = self._opened_at(path)
-        if opened is not None and opened != self.drawing_id:
-            raise ValueError("目标路径属于另一张打开的图纸，请先关闭该图纸")
-        if path.suffix.lower() != ".dxf":
-            path = path.with_suffix(".dxf")
-        if path.exists() and not overwrite:
-            raise FileExistsError(f"目标文件已存在，未覆盖: {path}")
-        self._save_verified(self.doc, path, overwrite=overwrite)
-        self.current_path = path
-        self._stash_drawing()
-        return {"message": f"已另存为: {path}", "path": str(path), "mode": "dxf",
-                "drawing_id": self.drawing_id}
-
-    def clone_template_drawing(self, source_path: str, output_filename: str,
-                               expected_sha256: Optional[str] = None,
-                               overwrite: bool = False) -> Dict[str, Any]:
-        raise NotImplementedError(
-            "DWG 模板克隆仅 acad 模式支持；DXF 模式不能用重画图框替代")
-
-    def get_info(self) -> str:
-        """当前图纸信息：文件名、单位、图层、图元统计。"""
-        if self.doc is None:
-            return "当前没有打开的图纸"
-        layers = [lay.dxf.name for lay in self.doc.layers]
-        counts: Dict[str, int] = {}
-        for e in self.msp:
-            t = e.dxftype()
-            counts[t] = counts.get(t, 0) + 1
-        fname = self.current_path.name if self.current_path else "未保存"
-        units = self.get_drawing_settings()["insertion_units"]
-        label = {"millimeters": "毫米", "centimeters": "厘米", "meters": "米",
-                 "inches": "英寸", "feet": "英尺", "unitless": "无单位"}.get(units, units or "无法验证")
-        return (
-            f"文件: {fname}\n"
-            f"单位: {label}\n"
-            f"图层({len(layers)}): {', '.join(layers)}\n"
-            f"图元统计: {', '.join(f'{k}×{v}' for k, v in counts.items())}"
-        )
-
-    def get_drawing_settings(self) -> Dict[str, Any]:
-        """读取 DXF 头变量；缺失字段明确列入 unverified_fields。"""
-
-        self._check_doc()
-        raw: Dict[str, Any] = {}
-        for variable in (
-            "INSUNITS", "MEASUREMENT", "LUNITS", "LUPREC", "AUNITS",
-            "AUPREC", "DIMASSOC", "MIRRTEXT", "LWDISPLAY", "PSTYLEMODE",
-        ):
-            try:
-                raw[variable] = self.doc.header[f"${variable}"]
-            except Exception:
-                pass
-        try:
-            current_layer = str(self.doc.header["$CLAYER"])
-        except Exception:
-            current_layer = None
-        try:
-            current_layout = str(self.doc.header["$CTAB"])
-        except Exception:
-            current_layout = None
-        return build_drawing_settings_payload(
-            "dxf", raw, current_layer, current_layout
-        )
 
     # ---------- 图层 ----------
 
@@ -1686,339 +1390,59 @@ class CadDocument(DxfDwtMixin):
         e.dxf.insert = (x, y)
         return e
 
-    # ---------- 查询 / 修改 ----------
+    # ---------- 内部辅助 ----------
 
-    def preview_region(self, **kwargs) -> Dict[str, Any]:
-        """对当前内存文档生成局部图像，不保存图纸。"""
-        from cad_mcp.drawing.preview import render_region
-        self._check_doc()
-        return render_region(self.doc, mode="dxf", **kwargs)
-
-    def get_entity_properties(self, handle: str) -> Dict[str, Any]:
-        """读取模型空间实体属性及可编辑字段。"""
-        from cad_mcp.drawing.entity_properties import get_entity_properties
-        return get_entity_properties(self, handle, "dxf")
-
-    def edit_entity_properties(self, handle: str, properties: Dict[str, Any],
-                               *, dry_run: bool = True) -> Dict[str, Any]:
-        """先预检，按白名单修改实体并回读验证；默认零写入预览。"""
-        from cad_mcp.drawing.entity_properties import edit_entity_properties
-        return edit_entity_properties(self, handle, properties, dry_run=dry_run, mode="dxf")
-
-    def list_entities(self, layer: Optional[str] = None,
-                      offset: int = 0, limit: int = 100) -> str:
-        """分页列出图元。句柄统一为十进制。"""
-        self._check_doc()
-        if offset < 0 or not 1 <= limit <= 500:
-            raise ValueError("offset 必须大于等于 0，limit 必须在 1 到 500 之间")
-        rows = []
-        matched = 0
-        has_more = False
-        for e in self.msp:
-            if layer and e.dxf.layer != layer:
-                continue
-            if matched < offset:
-                matched += 1
-                continue
-            if len(rows) >= limit:
-                has_more = True
-                break
-            rows.append(f"{self._handle_str(e.dxf.handle)} | {e.dxftype()} | 图层:{e.dxf.layer}")
-            matched += 1
-        if not rows:
-            return ("图纸为空" if offset == 0 and layer is None else
-                    f"从 offset={offset} 起没有匹配图元")
-        note = (f"\n[分页] offset={offset}，返回 {len(rows)} 条"
-                + (f"；后面还有数据，请用 offset={offset + len(rows)} 继续" if has_more else "；已到末页"))
-        return "\n".join(rows) + note
-
-    def _get_entity(self, handle: str) -> Any | None:
-        """普通操作只能访问当前模型空间的顶层图元。"""
-        entity = self._lookup_entity(handle)
-        if entity is not None and entity.dxf.get("owner") != self.msp.layout_key:
-            raise ValueError("仅支持模型空间实体，不支持块定义、纸空间或非图形对象")
-        return entity
-
-    def _require_entity(self, handle: str) -> Any:
-        entity = self._get_entity(handle)
-        if entity is None:
-            raise CadMcpError(f"未找到句柄为 {handle} 的图元", code="NOT_FOUND",
-                              hint="重新查询模型空间实体并核对十进制句柄")
-        return entity
-
-    def _lookup_entity(self, handle: str) -> Any | None:
-        """按句柄（十进制字符串）从文档实体库取图元。
-
-        ezdxf 实体库的键是十六进制字符串，故查找时把十进制句柄转回十六进制。
-        """
-        if self.doc is None:
+    def _drawing_extent(self) -> Optional[Tuple[float, float, float, float]]:
+        """计算模型空间全部图元的包围盒 (xmin, ymin, xmax, ymax)；空图返回 None。"""
+        if self.msp is None:
             return None
-        try:
-            hex_key = format(int(handle), "X")   # 十进制 → 十六进制大写
-            entity = self.doc.entitydb.get(hex_key)
-            if entity is not None and not entity.is_alive:
-                return None
-            return entity
-        except (ValueError, KeyError):
+        b = bbox.extents(self.msp)
+        if not b.has_data:
             return None
+        return (b.extmin.x, b.extmin.y, b.extmax.x, b.extmax.y)
 
-    def delete_entity(self, handle: str) -> str:
-        """按句柄删除图元。"""
+    def get_geometry_extents(self) -> Dict[str, Any]:
+        """返回当前模型空间总包围盒，供调用方自行判断出图比例。"""
         self._check_doc()
-        e = self._require_entity(handle)
-        kind, layer = e.dxftype(), e.dxf.layer
-        self.msp.delete_entity(e)
-        return f"已删除 {kind}（句柄 {handle}，图层 {layer}）"
-
-    def move_entity(self, handle: str, dx: float, dy: float) -> str:
-        """按句柄移动图元（位移 dx, dy）。"""
-        self._check_doc()
-        e = self._require_entity(handle)
-        e.translate(dx, dy, 0)
-        return f"已移动图元 {handle}，位移 ({dx}, {dy})"
-
-    def copy_entity(self, handle: str, dx: float, dy: float) -> Dict[str, Any]:
-        """复制图元并偏移 (dx, dy)，返回新副本句柄。原图元保持不变。"""
-        self._check_doc()
-        e = self._require_entity(handle)
-        new_e = e.copy()                 # ezdxf 的 copy() 返回独立副本（不挂任何容器）
-        new_e.dxf.layer = e.dxf.layer
-        self.msp.add_entity(new_e)       # 加入模型空间并分配新句柄
-        try:
-            new_e.translate(dx, dy, 0)
-        except NotImplementedError:
-            self.msp.delete_entity(new_e)
-            raise ValueError(f"图元类型 {e.dxftype()} 暂不支持复制平移")
-        return {"type": e.dxftype(), "handle": self._handle_str(new_e.dxf.handle),
-                "layer": new_e.dxf.layer, "copied_from": handle}
-
-    def _copy_and_translate(self, e, dx: float, dy: float):
-        """复制单个图元并平移，返回新句柄；平移失败（类型不支持）则返回 None。"""
-        new_e = None
-        try:
-            new_e = e.copy()
-            new_e.dxf.layer = e.dxf.layer
-            self.msp.add_entity(new_e)
-            new_e.translate(dx, dy, 0)
-        except NotImplementedError:
-            if new_e is not None and new_e.is_alive and new_e.dxf.owner == self.msp.layout_key:
-                self.msp.delete_entity(new_e)
-            return None
-        return self._handle_str(new_e.dxf.handle)
-
-    def array_rect(self, handles: List[str], rows: int, cols: int,
-                   row_spacing: float, col_spacing: float) -> str:
-        """矩形阵列：把指定图元按 rows 行 × cols 列复制，原件保留在第 0 行第 0 列。
-
-        row_spacing 为行间距（Y 方向），col_spacing 为列间距（X 方向）。
-        返回新副本句柄数。
-        """
-        self._check_doc()
-        if rows < 1 or cols < 1:
-            raise ValueError("行数、列数至少为 1")
-        if rows == 1 and cols == 1:
-            raise ValueError("1 行 1 列没有阵列意义，请至少 2 行或 2 列")
-        validate_bulk_creation(len(handles), rows * cols - 1, "矩形阵列")
-        if row_spacing == 0 and rows > 1:
-            raise ValueError("多行时行距不能为 0")
-        if col_spacing == 0 and cols > 1:
-            raise ValueError("多列时列距不能为 0")
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for r in range(rows):
-                for c in range(cols):
-                    if r == 0 and c == 0:
-                        continue            # 原件位置，不重复复制
-                    h2 = self._copy_and_translate(e, c * col_spacing, r * row_spacing)
-                    if h2 is not None:
-                        created.append(h2)
-        if not created:
-            raise ValueError("没有找到可阵列的图元")
-        return (f"已阵列 {len(handles)} 个图元为 {rows} 行 × {cols} 列"
-                f"（行距 {row_spacing}，列距 {col_spacing}），新增 {len(created)} 个副本")
-
-    def array_polar(self, handles: List[str], cx: float, cy: float,
-                    count: int, total_angle: float = 360) -> str:
-        """环形阵列：把指定图元绕圆心 (cx, cy) 均布复制 count 个，原件保留在第 0 个。
-
-        total_angle=360 时整圈均布（相邻夹角 = 360/count）；
-        部分角度（如 90）时按 count-1 等分分布在该角内。
-        """
-        self._check_doc()
-        if count < 2:
-            raise ValueError("环形阵列数量至少 2 个")
-        validate_bulk_creation(len(handles), count - 1, "环形阵列")
-        if count == 2 and total_angle >= 360:
-            total_angle = 180                # 2 个整圈会重合，按半圈处理更合理
-        full = total_angle >= 359.999
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for i in range(1, count):
-                ang = i * (total_angle / count if full else total_angle / (count - 1))
-                rad = math.radians(ang)
-                try:
-                    new_e = e.copy()
-                    new_e.dxf.layer = e.dxf.layer
-                    self.msp.add_entity(new_e)
-                except Exception:
-                    continue
-                from ezdxf.math import Matrix44
-                m = (Matrix44.translate(cx, cy, 0) *
-                     Matrix44.z_rotate(rad) *
-                     Matrix44.translate(-cx, -cy, 0))
-                try:
-                    new_e.transform(m)
-                except NotImplementedError:
-                    self.msp.delete_entity(new_e)
-                    continue
-                created.append(self._handle_str(new_e.dxf.handle))
-        if not created:
-            raise ValueError("没有找到可阵列的图元")
-        return (f"已环形阵列 {len(handles)} 个图元绕 ({cx}, {cy}) 均布 {count} 个"
-                f"（总角 {total_angle}°），新增 {len(created)} 个副本")
-
-    def copy_linear(self, handles: List[str], dx: float, dy: float, copies: int) -> str:
-        """线性复制：把指定图元按位移 (dx, dy) 等间距复制 copies 份。
-
-        第 i 份偏移 (dx*i, dy*i)，原件保留。适合多排隔墙、等距布管等。
-        """
-        self._check_doc()
-        if copies < 1:
-            raise ValueError("份数至少为 1")
-        validate_bulk_creation(len(handles), copies, "线性复制")
-        if dx == 0 and dy == 0:
-            raise ValueError("位移 (dx, dy) 不能同时为 0")
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for i in range(1, copies + 1):
-                h2 = self._copy_and_translate(e, dx * i, dy * i)
-                if h2 is not None:
-                    created.append(h2)
-        if not created:
-            raise ValueError("没有找到可复制的图元")
-        return (f"已线性复制 {len(handles)} 个图元 × {copies} 份"
-                f"（位移 {dx},{dy}），新增 {len(created)} 个副本")
-
-    def offset(self, handle: str, distance: float) -> Dict[str, Any]:
-        """按曲线自身方向做真正的几何偏移；保留源图元。"""
-        self._check_doc()
-        if abs(distance) <= 1e-12:
-            raise ValueError("偏移距离不能为 0")
-        source = self._get_entity(handle)
-        if source is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
-        kind = source.dxftype()
-        layer = str(source.dxf.layer)
-        created = []
-
-        if kind == "LINE":
-            start = source.dxf.start
-            end = source.dxf.end
-            dx = float(end.x - start.x)
-            dy = float(end.y - start.y)
-            length = math.hypot(dx, dy)
-            if length <= 1e-12:
-                raise ValueError("零长度 LINE 不能偏移")
-            ox, oy = -dy / length * distance, dx / length * distance
-            created.append(self.msp.add_line(
-                (float(start.x) + ox, float(start.y) + oy),
-                (float(end.x) + ox, float(end.y) + oy),
-                dxfattribs={"layer": layer},
-            ))
-        elif kind in ("CIRCLE", "ARC"):
-            radius = float(source.dxf.radius) + distance
-            if radius <= 1e-12:
-                raise ValueError("偏移后半径必须大于 0")
-            center = source.dxf.center
-            if kind == "CIRCLE":
-                created.append(self.msp.add_circle(
-                    (float(center.x), float(center.y)), radius,
-                    dxfattribs={"layer": layer},
-                ))
-            else:
-                created.append(self.msp.add_arc(
-                    (float(center.x), float(center.y)), radius,
-                    start_angle=float(source.dxf.start_angle),
-                    end_angle=float(source.dxf.end_angle),
-                    dxfattribs={"layer": layer},
-                ))
-        elif kind in ("LWPOLYLINE", "POLYLINE"):
-            part, closed = self._polyline_part(source)
-            if any(abs(vertex[2]) > 1e-12 for vertex in part):
-                raise ValueError("DXF 后端暂不支持含圆弧段的多段线偏移；acad 模式可调用 AutoCAD 原生 OFFSET")
-            points = [(vertex[0], vertex[1]) for vertex in part]
-            offset_distance = distance
-            if closed:
-                signed_area = sum(
-                    points[i][0] * points[(i + 1) % len(points)][1]
-                    - points[(i + 1) % len(points)][0] * points[i][1]
-                    for i in range(len(points))
-                ) / 2.0
-                if abs(signed_area) <= 1e-12:
-                    raise ValueError("零面积闭合多段线不能确定内外偏移方向")
-                # offset_vertices_2d 的正值始终向路径左侧；公开接口中闭合曲线正值表示向外。
-                offset_distance = -distance if signed_area > 0 else distance
-            offset_points = [(float(p.x), float(p.y))
-                             for p in offset_vertices_2d(points, offset_distance, closed=closed)]
-            created.append(self.msp.add_lwpolyline(
-                offset_points,
-                close=closed,
-                dxfattribs={"layer": layer},
-            ))
-        else:
-            raise ValueError(
-                f"DXF 后端不支持 {kind} 偏移；支持 LINE / CIRCLE / ARC / "
-                "直线段 LWPOLYLINE / 2D POLYLINE，更多类型请切换 acad 模式")
-
+        ext = self._drawing_extent()
+        if ext is None:
+            return {"empty": True, "entity_count": 0}
+        xmin, ymin, xmax, ymax = ext
+        width, height = xmax - xmin, ymax - ymin
         return {
-            "source_handle": handle,
-            "source_type": kind,
-            "distance": distance,
-            "source_retained": True,
-            "entities": [self._entity_summary(entity) for entity in created],
+            "empty": False,
+            "entity_count": len(self.msp),
+            "min": [float(xmin), float(ymin)],
+            "max": [float(xmax), float(ymax)],
+            "width": float(width),
+            "height": float(height),
+            "center": [float((xmin + xmax) / 2), float((ymin + ymax) / 2)],
+            "diagonal": float(math.hypot(width, height)),
         }
 
-    def rotate_entity(self, handle: str, base_x: float, base_y: float, angle: float) -> str:
-        """旋转图元：绕基点 (base_x, base_y) 逆时针旋转 angle 度。"""
-        self._check_doc()
-        e = self._require_entity(handle)
-        from ezdxf.math import Matrix44
-        # 平移到原点 → 绕 Z 旋转 → 平移回：Matrix44 列向量约定，m1*m2 表示先应用 m2
-        m = (Matrix44.translate(base_x, base_y, 0) *
-             Matrix44.z_rotate(math.radians(angle)) *
-             Matrix44.translate(-base_x, -base_y, 0))
+    def _current_text_height(self) -> float:
+        """读取当前文字样式字高；不再根据图形范围自动计算。"""
         try:
-            e.transform(m)
-        except NotImplementedError:
-            raise ValueError(f"图元类型 {e.dxftype()} 暂不支持旋转")
-        return f"已旋转图元 {handle}，绕 ({base_x}, {base_y}) 逆时针 {angle}°"
+            style = self.doc.styles.get(self.active_textstyle)
+            height = float(style.dxf.height)
+            if height > 0:
+                return height
+        except Exception:
+            pass
+        height = float(self.doc.header.get("$TEXTSIZE", 2.5))
+        return height if height > 0 else 2.5
 
-    def mirror_entity(self, handle: str, x1: float, y1: float, x2: float, y2: float) -> str:
-        """镜像图元：关于直线 (x1,y1)-(x2,y2) 镜像。"""
+    def set_linetype_scale(self, scale: float) -> str:
+        """兼容性接口：显式设置全局线型比例，不做任何自动推断。"""
         self._check_doc()
-        e = self._require_entity(handle)
-        dx, dy = x2 - x1, y2 - y1
-        length = math.hypot(dx, dy)
-        if length == 0:
-            raise ValueError("镜像线两端点重合")
-        ux, uy = dx / length, dy / length
-        from ezdxf.math import Matrix44
-        # 关于过原点方向 (ux,uy) 的直线反射矩阵（ezdxf 要求扁平 16 元素，行主序）
-        ref = Matrix44([
-            2 * ux * ux - 1, 2 * ux * uy, 0, 0,
-            2 * ux * uy, 2 * uy * uy - 1, 0, 0,
-            0, 0, 1, 0,
-            0, 0, 0, 1,
-        ])
-        m = Matrix44.translate(x1, y1, 0) * ref * Matrix44.translate(-x1, -y1, 0)
-        try:
-            e.transform(m)
-        except NotImplementedError:
-            raise ValueError(f"图元类型 {e.dxftype()} 暂不支持镜像")
-        return f"已镜像图元 {handle}（镜像线 {x1},{y1} - {x2},{y2}）"
+        self.doc.header["$LTSCALE"] = float(scale)
+        return f"已设置全局线型比例 {scale}"
+
+    def regen(self) -> Dict[str, Any]:
+        """DXF 文件模式无需显示重生成；保留统一能力接口。"""
+        self._check_doc()
+        return {"mode": "dxf", "regenerated": False,
+                "message": "DXF 文件模式无需重生成"}
 
     def check_drawing(self, tolerance: Optional[float] = None) -> str:
         """图面体检：扫描常见问题。
@@ -2082,281 +1506,6 @@ class CadDocument(DxfDwtMixin):
             return ("图面检查通过：未发现重叠图元、疑似断线或空图层"
                     f"（容差 {tol:.1f}mm，共检查 {len(lines)} 条线、{len(circles)} 个圆）")
         return f"发现 {len(issues)} 个问题：\n" + "\n".join(issues)
-
-    # ---------- 环境工程语义元数据与批处理 ----------
-
-    def set_entity_metadata(self, handle: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
-        """把环境工程语义 ID 和摘要写入实体 XData。"""
-        self._check_doc()
-        entity = self._lookup_entity(handle)
-        if entity is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
-        if XDATA_APP_NAME not in self.doc.appids:
-            self.doc.appids.add(XDATA_APP_NAME)
-        chunks = pack_metadata(metadata)
-        entity.set_xdata(XDATA_APP_NAME, [(1000, chunk) for chunk in chunks])
-        return {"handle": handle, "app_name": XDATA_APP_NAME,
-                "chunk_count": len(chunks)}
-
-    @staticmethod
-    def _state_value(value: Any) -> Any:
-        if hasattr(value, "x") and hasattr(value, "y"):
-            return [float(value.x), float(value.y), float(getattr(value, "z", 0.0))]
-        if isinstance(value, dict):
-            return {str(key): CadDocument._state_value(item)
-                    for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
-        if isinstance(value, (list, tuple)):
-            return [CadDocument._state_value(item) for item in value]
-        if isinstance(value, (str, int, float, bool)) or value is None:
-            return value
-        return str(value)
-
-    def _entity_state_hash(self, entity: Any) -> str:
-        kind = entity.dxftype()
-        payload: Dict[str, Any] = {
-            "type": kind,
-            "layer": str(getattr(entity.dxf, "layer", "0")),
-        }
-        if kind == "LINE":
-            payload.update(start=self._state_value(entity.dxf.start),
-                           end=self._state_value(entity.dxf.end))
-        elif kind == "LWPOLYLINE":
-            payload.update(points=self._state_value(list(entity.get_points("xyseb"))),
-                           closed=bool(entity.closed))
-        elif kind in {"POLYLINE", "SPLINE"}:
-            payload["points"] = self._state_value(
-                [vertex.dxf.location for vertex in getattr(entity, "vertices", [])])
-            payload["closed"] = bool(getattr(entity, "is_closed", False))
-        elif kind == "CIRCLE":
-            payload.update(center=self._state_value(entity.dxf.center),
-                           radius=float(entity.dxf.radius))
-        elif kind == "ARC":
-            payload.update(center=self._state_value(entity.dxf.center),
-                           radius=float(entity.dxf.radius),
-                           start_angle=float(entity.dxf.start_angle),
-                           end_angle=float(entity.dxf.end_angle))
-        elif kind == "TEXT":
-            payload.update(text=str(entity.dxf.text),
-                           insert=self._state_value(entity.dxf.insert),
-                           height=float(entity.dxf.height),
-                           rotation=float(getattr(entity.dxf, "rotation", 0.0)),
-                           style=str(getattr(entity.dxf, "style", "Standard")))
-        elif kind == "MTEXT":
-            payload.update(text=str(entity.text),
-                           insert=self._state_value(entity.dxf.insert),
-                           height=float(entity.dxf.char_height),
-                           width=float(getattr(entity.dxf, "width", 0.0)),
-                           rotation=float(getattr(entity.dxf, "rotation", 0.0)),
-                           style=str(getattr(entity.dxf, "style", "Standard")))
-        elif kind == "INSERT":
-            payload.update(name=str(entity.dxf.name),
-                           insert=self._state_value(entity.dxf.insert),
-                           xscale=float(getattr(entity.dxf, "xscale", 1.0)),
-                           yscale=float(getattr(entity.dxf, "yscale", 1.0)),
-                           rotation=float(getattr(entity.dxf, "rotation", 0.0)))
-        else:
-            attributes = dict(entity.dxfattribs())
-            for volatile in ("handle", "owner"):
-                attributes.pop(volatile, None)
-            payload["attributes"] = self._state_value(attributes)
-        return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
-
-    def get_entity_state_hash(self, handle: str) -> str:
-        self._check_doc()
-        entity = self._lookup_entity(handle)
-        if entity is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
-        return self._entity_state_hash(entity)
-
-    def get_entity_metadata(self, handle: str) -> Optional[Dict[str, Any]]:
-        self._check_doc()
-        entity = self._lookup_entity(handle)
-        if entity is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
-        try:
-            tags = entity.get_xdata(XDATA_APP_NAME)
-        except (ezdxf.DXFValueError, ValueError):
-            return None
-        chunks = [tag.value for tag in tags if tag.code == 1000]
-        return unpack_metadata(chunks) if chunks else None
-
-    def list_managed_entities(self) -> List[ManagedEntityRecord]:
-        self._check_doc()
-        records: List[ManagedEntityRecord] = []
-        for entity in self.msp:
-            try:
-                tags = entity.get_xdata(XDATA_APP_NAME)
-            except (ezdxf.DXFValueError, ValueError):
-                continue
-            chunks = [tag.value for tag in tags if tag.code == 1000]
-            if not chunks:
-                continue
-            try:
-                metadata = unpack_metadata(chunks)
-            except (ValueError, TypeError):
-                continue
-            current_state_hash = self._entity_state_hash(entity)
-            materialized_hash = metadata.get("materialized_hash")
-            records.append(ManagedEntityRecord(
-                handle=self._handle_str(entity.dxf.handle),
-                semantic_id=str(metadata.get("semantic_id", "")),
-                view_id=metadata.get("view_id"),
-                role=str(metadata.get("role", "geometry")),
-                geometry_hash=str(metadata.get("geometry_hash", "")),
-                project_id=(str(metadata["project_id"])
-                            if metadata.get("project_id") else None),
-                operation_group=(str(metadata["operation_group"])
-                                 if metadata.get("operation_group") else None),
-                entity_index=(metadata.get("entity_index")
-                              if isinstance(metadata.get("entity_index"), int) else None),
-                entity_count=(metadata.get("entity_count")
-                              if isinstance(metadata.get("entity_count"), int) else None),
-                materialized_hash=(str(materialized_hash)
-                                   if materialized_hash is not None else None),
-                current_state_hash=current_state_hash,
-                manually_modified=(materialized_hash is not None
-                                   and str(materialized_hash) != current_state_hash),
-                metadata=metadata,
-            ))
-        return records
-
-    def apply_operation_plan(self, plan, policy: str = "update_managed") -> Dict[str, Any]:
-        """以 DXF 内存快照为事务边界执行完整操作计划。"""
-        from cad_mcp.core.semantics import TRANSACTION_BACKEND
-        from cad_mcp.core.transactions import execute_reconciled_plan
-
-        self._check_doc()
-        if TRANSACTION_BACKEND.get() is self:
-            return execute_reconciled_plan(self, plan, policy)
-        snapshot = io.StringIO()
-        self.doc.write(snapshot)
-        active_layer = self.active_layer
-        active_textstyle = self.active_textstyle
-        active_dimstyle = self.active_dimstyle
-        try:
-            return execute_reconciled_plan(self, plan, policy)
-        except Exception:
-            snapshot.seek(0)
-            self.doc = ezdxf.read(snapshot)
-            self.msp = self.doc.modelspace()
-            self.active_layer = active_layer
-            self.active_textstyle = active_textstyle
-            self.active_dimstyle = active_dimstyle
-            raise
-
-    # ---------- 内部辅助 ----------
-
-    def _drawing_extent(self) -> Optional[Tuple[float, float, float, float]]:
-        """计算模型空间全部图元的包围盒 (xmin, ymin, xmax, ymax)；空图返回 None。"""
-        if self.msp is None:
-            return None
-        b = bbox.extents(self.msp)
-        if not b.has_data:
-            return None
-        return (b.extmin.x, b.extmin.y, b.extmax.x, b.extmax.y)
-
-    def get_geometry_extents(self) -> Dict[str, Any]:
-        """返回当前模型空间总包围盒，供调用方自行判断出图比例。"""
-        self._check_doc()
-        ext = self._drawing_extent()
-        if ext is None:
-            return {"empty": True, "entity_count": 0}
-        xmin, ymin, xmax, ymax = ext
-        width, height = xmax - xmin, ymax - ymin
-        return {
-            "empty": False,
-            "entity_count": len(self.msp),
-            "min": [float(xmin), float(ymin)],
-            "max": [float(xmax), float(ymax)],
-            "width": float(width),
-            "height": float(height),
-            "center": [float((xmin + xmax) / 2), float((ymin + ymax) / 2)],
-            "diagonal": float(math.hypot(width, height)),
-        }
-
-    def _current_text_height(self) -> float:
-        """读取当前文字样式字高；不再根据图形范围自动计算。"""
-        try:
-            style = self.doc.styles.get(self.active_textstyle)
-            height = float(style.dxf.height)
-            if height > 0:
-                return height
-        except Exception:
-            pass
-        height = float(self.doc.header.get("$TEXTSIZE", 2.5))
-        return height if height > 0 else 2.5
-
-    def set_linetype_scale(self, scale: float) -> str:
-        """兼容性接口：显式设置全局线型比例，不做任何自动推断。"""
-        self._check_doc()
-        self.doc.header["$LTSCALE"] = float(scale)
-        return f"已设置全局线型比例 {scale}"
-
-    def query_entities(self, layer: Optional[str] = None,
-                       entity_type: Optional[str] = None,
-                       offset: int = 0, limit: int = 50,
-                       include_bounds: bool = False) -> Dict[str, Any]:
-        """从模型空间索引 offset 开始分页返回，达到 limit 后停止扫描。"""
-        self._check_doc()
-        entities = self.msp
-        wanted_type = entity_type.upper() if entity_type else None
-        matched = []
-        total = len(entities)
-        i = min(offset, total)
-        while i < total and len(matched) < limit:
-            e = entities[i]
-            if not e.is_alive:
-                # 第三方操作可能仅销毁实体而未从布局摘除，按存活图元重算游标。
-                entities = [item for item in self.msp if item.is_alive]
-                total = len(entities)
-                matched.clear()
-                i = min(offset, total)
-                continue
-            if layer and e.dxf.layer != layer:
-                i += 1
-                continue
-            if wanted_type and e.dxftype().upper() != wanted_type:
-                i += 1
-                continue
-            row = {
-                "index": i,
-                "handle": self._handle_str(e.dxf.handle),
-                "type": e.dxftype(),
-                "layer": e.dxf.layer,
-            }
-            if include_bounds:
-                eb = bbox.extents([e])
-                if eb.has_data:
-                    row["bounds"] = {
-                        "min": [float(eb.extmin.x), float(eb.extmin.y)],
-                        "max": [float(eb.extmax.x), float(eb.extmax.y)],
-                    }
-            matched.append(row)
-            i += 1
-        return {
-            "entities": matched,
-            "offset": offset,
-            "limit": limit,
-            "modelspace_count": total,
-            "next_offset": i if i < total else None,
-            "scanned": max(i - offset, 0),
-        }
-
-    def regen(self) -> Dict[str, Any]:
-        """DXF 文件模式无需显示重生成；保留统一能力接口。"""
-        self._check_doc()
-        return {"mode": "dxf", "regenerated": False,
-                "message": "DXF 文件模式无需重生成"}
-
-    def health(self, reconnect: bool = False) -> Dict[str, Any]:
-        return {
-            "mode": "dxf",
-            "connected": True,
-            "document_open": self.doc is not None,
-            "document_state": "open" if self.doc is not None else "closed",
-            "file": self.current_path.name if self.current_path else None,
-            **health_metadata("dxf"),
-        }
 
     def _check_doc(self) -> None:
         if self.doc is None or self.msp is None:
