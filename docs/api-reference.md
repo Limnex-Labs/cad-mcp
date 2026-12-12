@@ -141,7 +141,7 @@
 
 按图纸 ID 切换；每张图纸独立保留未保存内容及活动样式。后续工具操作该图纸。
 
-模式：仅 dxf。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 dxf。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -153,7 +153,7 @@
 
 首次 dry_run；正式执行需同一状态生成的 confirmation_token。
 
-模式：acad 正式应用；两模式可预览。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：acad 正式应用；两模式可预览。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确认令牌。
 
@@ -173,7 +173,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 根据语义 ID 和 XData 增量同步；默认 dry_run，不覆盖无 XData 的手工对象。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`can_apply`、`changes`、`difference`、`dry_run`、`ok`、`operation_count`、`policy`、`project_id`、`report`、`revision`、`stage`、`warnings`；其余业务字段见工具契约及实际回读。
 
@@ -192,7 +192,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 凭有效预览令牌在一个撤销组内应用；只更新同 layout_id 的受管对象，不保存。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -219,7 +219,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 环形阵列：把选中的图元绕圆心 (cx, cy) 均布复制，原件保留在第 0 个位置。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -236,7 +236,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 矩形阵列：把选中的图元按 rows 行 × cols 列等距复制，原件保留在左下角第一个位置。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -253,7 +253,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 返回指定块的递归实体树、几何分析、三态比较和独立几何指纹。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -267,7 +267,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 在 acad 为块属性建立原生对象字段并验证关联，不用静态文字冒充成功。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -288,7 +288,7 @@ dry_run 预览可在两种模式执行；正式应用仅 acad，须有有效确�
 
 AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延伸或保留原线。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 严格模式统一核验归属，新实体分配独立 UID，元数据失败也须回滚。
 
@@ -309,7 +309,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 图面体检：扫描常见问题并列出清单。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为纯文本，无 `ok=true` 包装；失败仍使用结构化错误。
 
@@ -321,7 +321,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 扫描模型与纸空间的未登记、失联、冲突、重复身份和已修改图元；只报告，不回补。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 内置布局视口也在审计范围内；不要把全部实体数量当作测试图元数量。
 
@@ -333,7 +333,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按预期哈希核验并克隆只读 DWG 模板为工作副本；仅 acad 支持。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -348,7 +348,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 关闭当前图纸；dxf 模式也会显式保存或放弃内存中的未保存修改。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 只关闭当前图纸；save 默认 false，会放弃该图纸未保存修改。
 
@@ -362,7 +362,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 设置 acad 布局的实际设备、介质、样式表和打印比例，并回读结果。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -387,7 +387,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 预检或请求 CTB/STB 转换；仅 acad，当前无法可靠执行时明确返回不支持。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 当前原生转换无法可靠自动执行；正式调用可返回 UNSUPPORTED_OPERATION。
 
@@ -403,7 +403,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 复制图元并偏移 (dx, dy)，原图元保留。返回新副本句柄（可用于继续移动/旋转等）。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -418,7 +418,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按位移向量 (dx, dy) 等距复制多份；这是旧 cad_offset 的位移复制能力。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -434,7 +434,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建图层（可指定颜色、线型、线宽）；图层已存在则更新属性。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -453,7 +453,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 在 acad 中创建纸空间布局；替换同名布局须显式开启 replace，不自动保存。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -467,7 +467,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 预览或创建含 ATTDEF 的块定义；原生注释性仅 acad，严格模式须提供语义归属。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 静态属性块两种模式均可用；annotative=true 仅 acad。
 
@@ -487,7 +487,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 预检 CTB 输出计划；当前无法可靠自动生成时返回 UNSUPPORTED_OPERATION，不创建伪文件。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 当前不支持可靠生成 CTB；正式调用返回 UNSUPPORTED_OPERATION，不创建占位文件。
 
@@ -507,7 +507,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建尺寸样式，并明确配置终止符与线性尺寸测量换算系数。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -540,7 +540,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 在 acad 创建或更新命名页面设置，使用本机真实打印资源并回读验证。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -563,7 +563,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建文字样式；支持固定字高及 model_height=0 的可变字高。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -580,7 +580,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 在 acad 纸空间创建模型视口并设置中心、比例和锁定状态；不自动保存。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -602,7 +602,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 删除指定句柄的图元；属于破坏性写入，须先确认对象，不自动保存。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -614,7 +614,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按名称预览或删除图层，默认要求为空；非空处理须显式授权，不自动保存。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -629,7 +629,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按名称预览或删除布局，默认要求为空并保护 Model 和必要布局；不自动保存。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -643,7 +643,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画角度标注：测量两条线（角顶点 vertex 分别到 p1、p2）的夹角。用于斜线、管道拐角等。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -664,7 +664,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画一段圆弧（圆心 + 半径 + 起止角，角度单位为度）。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -682,7 +682,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 给矩形范围画对称中心线：水平 + 垂直两条点划线（自动进 CENTER 图层、红色），两端各外伸 10%。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -699,7 +699,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画圆（圆心 + 半径），可用于柱、圆桌等。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -715,7 +715,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建原生圆形直径尺寸，自动显示直径符号并继承当前标注样式。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -734,7 +734,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 兼容性尺寸标注：由 offset 推算尺寸线位置，旧流程可继续使用。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -753,7 +753,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按调用方明确给出的尺寸线位置绘制尺寸，MCP 不参与位置与方向决策。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -773,7 +773,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按已有图元构成的闭合区域创建原生 HATCH，设置图案、比例和角度。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -794,7 +794,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画一条直线（两点）。用于斜壁、水面线、辅助线等任意线段，比画墙更灵活。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -811,7 +811,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 绘制原生开放 MLINE，可指定已有样式、比例和对正方式。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -828,7 +828,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建原生多行文字；提供排版宽度、字高、旋转及语义归属，不自动保存图纸。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -847,7 +847,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画多段线：依次连接多个顶点，可选闭合。用于斜壁轮廓、不规则边界等。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -862,7 +862,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画半径标注：测量圆心到圆上一点的距离（如圆形水池、弯管），自动标注 R 值。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -879,7 +879,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画矩形（两个对角点），可用于房间、家具等轮廓。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -896,7 +896,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画通用表格：表头 + 数据行，文字自动居中、自动适配列宽。可画设备材料表、管道表、图例表等。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -916,7 +916,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 在图纸上写文字（房间名、说明等）。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -934,7 +934,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 画工程图框 + 标题栏：外框粗线、内框细线（左边 25mm 装订边），右下角标题栏填图名/工程/设计/审核/图号/比例。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/blocks.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -956,7 +956,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 编辑模型空间实体。支持外观、文字、直线、圆，以及 ARC/LWPOLYLINE/INSERT/HATCH/ELLIPSE/POINT。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -970,7 +970,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按模板有效区域、内容范围和候选比例计算适配情况；不连接 CAD，也不替用户选择比例。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -987,7 +987,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 按图形范围和可用图幅做确定性计算；不推荐、不选择标准比例。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`empty`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1006,7 +1006,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 分解复合图元并删除源图元，返回所有新图元的类型和句柄。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1019,7 +1019,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 预检或导出明确指定的块定义到 DWG 块库，仅 acad，默认不覆盖已有文件。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1034,7 +1034,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 把当前图纸输出为 PDF 打印稿（用 AutoCAD 的 DWG To PDF 驱动，图面范围适配纸张）。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1046,7 +1046,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 调用 AutoCAD 原生 EXTEND，将指定一端延伸至指定边界。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1062,7 +1062,7 @@ AutoCAD 原生 CHAMFER：两侧距离或第一侧距离＋角度，可修剪/延
 
 创建 SOLID HATCH，并回读图案、边界、关联性、面积和包围盒。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 boundary_handle 和 points 都是必填键；只允许一个非 null，另一个显式填 null。
 
@@ -1082,7 +1082,7 @@ boundary_handle 和 points 都是必填键；只允许一个非 null，另一个
 
 填写模板属性或锚点文字，严格模式须传 semantic；仅 acad，不自动保存。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1099,7 +1099,7 @@ boundary_handle 和 points 都是必填键；只允许一个非 null，另一个
 
 在当前 AutoCAD 模型空间执行原生 FILLET，默认只预检。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复；预检不改变视图。
 
@@ -1119,7 +1119,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 读取当前文字样式、尺寸样式全局比例和线型变量。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1129,7 +1129,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 查看当前图纸的信息：文件名、单位、图层列表、各类型图元数量。绘图前先调用以了解当前状态。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 返回：成功为纯文本，无 `ok=true` 包装；失败仍使用结构化错误。
 
@@ -1139,7 +1139,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 读取明确列出的系统设置；无法核实的字段进入 unverified_fields。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1149,7 +1149,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 按十进制句柄读取实体属性和 editable_properties 白名单；不修改图纸。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`、`semantic`；其余业务字段见工具契约及实际回读。
 
@@ -1161,7 +1161,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 读取登记的含义、来源、当前状态；不会根据形状猜测工程用途。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1173,7 +1173,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 读取完成后图形的总包围盒；只提供数据，不替 Agent 选择比例。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1183,7 +1183,7 @@ pair 正式执行临时放大拾取区域，成功或失败均核验视图恢复
 
 读取 AutoCAD 实际 CTB/STB、PC3 和纸张证据，不填默认假设。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 返回不可核实项，不提供本机设备或样式表存在性证明。
 
@@ -1195,7 +1195,7 @@ DXF 返回不可核实项，不提供本机设备或样式表存在性证明。
 
 检查连接和空闲状态；reconnect=True 时允许恢复连接。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 主进程缓存诊断可能不含 semantic_policy；worker/last_known_document_open 不证明 CAD 当前空闲。
 
@@ -1209,7 +1209,7 @@ DXF 返回不可核实项，不提供本机设备或样式表存在性证明。
 
 预检或从已核验的 DWG 块库导入指定定义，仅 acad，默认不替换同名块。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`block_names`、`dry_run`、`expected_sha256`、`ok`、`replace_existing`、`source_hash`、`source_path`、`would_write`；其余业务字段见工具契约及实际回读。
 
@@ -1225,7 +1225,7 @@ DXF 返回不可核实项，不提供本机设备或样式表存在性证明。
 
 把已创建的图块插入到指定位置（可旋转/缩放）。重复调用可放置多个副本。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/blocks.py)。
 
 普通本图块两种模式均可用；source_path DWG 导入及字段关联仅 acad。
 
@@ -1253,7 +1253,7 @@ DXF 返回不可核实项，不提供本机设备或样式表存在性证明。
 
 创建坐标标注；acad 可验证原生关联，DXF 只接受显式非关联静态标注。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 必须 associative=false；acad 的关联结果仍须回读核验。
 
@@ -1277,7 +1277,7 @@ DXF 必须 associative=false；acad 的关联结果仍须回读核验。
 
 创建标高标注；保留显示格式，无法验证关联字段时停止，DXF 仅支持静态方式。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 必须 associative=false；无法验证的关联格式不能用静态文字替代。
 
@@ -1303,7 +1303,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 将已加载清单中的固定图框插入指定 acad 布局，按真实范围回读验证。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1320,7 +1320,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读检查 DWG 块库文件哈希、单位和定义清单；仅 acad，不保存源文件。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1332,7 +1332,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读检查源 DWG 的哈希、单位和模板资产；仅 acad 支持，不保存源文件。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1344,7 +1344,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 按端点自动排序并合并为 LWPOLYLINE，成功后删除源图元。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1360,7 +1360,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读列出尺寸样式；不能无副作用读取的字段进入 unverified_fields。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1370,7 +1370,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 列出当前进程可用的制图配置。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`ok`、`profiles`；其余业务字段见工具契约及实际回读。
 
@@ -1380,7 +1380,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 列出 DXF 内存会话，包括未保存内容的图纸 ID；不会保存图纸。
 
-模式：仅 dxf。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 dxf。声明：只读。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 返回：成功为 JSON。外层返回键：`drawings`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1390,7 +1390,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 分页列出当前图纸图元，含句柄、类型、图层。句柄用于后续移动/删除。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为纯文本，无 `ok=true` 包装；失败仍使用结构化错误。
 
@@ -1404,7 +1404,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 列出当前进程已加载的外置规则集及其规则数量。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`ok`、`rule_sets`；其余业务字段见工具契约及实际回读。
 
@@ -1414,7 +1414,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读返回图层颜色、线型、线宽、打印状态和保护状态。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1424,7 +1424,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读列出布局和可核实的打印设置；无法读取的字段保持未验证。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1434,7 +1434,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 列出当前图纸的受管实体、语义 ID、操作哈希及状态；只读，不自动修复。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`count`、`entities`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1444,7 +1444,7 @@ DXF 必须 associative=false；无法验证的关联格式不能用静态文字�
 
 只读列出命名页面设置；DXF 无法可靠枚举时返回 unverified_fields。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面设置。
 
@@ -1456,7 +1456,7 @@ DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面�
 
 只读返回文字样式；后端未暴露的属性不作推断。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1466,7 +1466,7 @@ DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面�
 
 加载兼容的 1.0 制图配置或严格的通用 DWT 2.0 配置。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`name`、`ok`、`profile_id`、`schema_version`；其余业务字段见工具契约及实际回读。
 
@@ -1478,7 +1478,7 @@ DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面�
 
 只读加载 JSON 规则集；课程、地区和业主要求由配置提供，不写死进 MCP。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`name`、`ok`、`rule_set_id`；其余业务字段见工具契约及实际回读。
 
@@ -1490,7 +1490,7 @@ DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面�
 
 加载并核验 DWG 模板清单到 acad 后端缓存；不插入图框。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1502,7 +1502,7 @@ DXF 返回空列表及 unverified_fields，不能解读为已确认没有页面�
 
 把多个图元打包成一个图块（整体），之后可整体移动/旋转/复制。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/blocks.py)。
 
 annotative=true 仅 acad 支持。
 
@@ -1521,7 +1521,7 @@ annotative=true 仅 acad 支持。
 
 按句柄镜像图元：关于直线 (x1,y1)-(x2,y2) 对称翻转。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1538,7 +1538,7 @@ annotative=true 仅 acad 支持。
 
 按句柄移动图元到新位置。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1552,7 +1552,7 @@ annotative=true 仅 acad 支持。
 
 新建图纸；acad 模式默认继承 AutoCAD 快速新建(QNEW)模板。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 DXF 首次新建即保存空白文件，同路径会话复用；acad 创建未保存文档，path 是预定路径。
 
@@ -1567,7 +1567,7 @@ DXF 首次新建即保存空白文件，同路径会话复用；acad 创建未�
 
 对单个曲线做真正的几何 OFFSET，保留源图元并返回新图元句柄。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1581,7 +1581,7 @@ DXF 首次新建即保存空白文件，同路径会话复用；acad 创建未�
 
 按文件名或本机盘符绝对路径打开已有图纸，以便继续修改。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 同路径复用已有图纸；acad 绑定与界面活动文档不同，不靠点击标签改变 MCP 绑定。
 
@@ -1595,7 +1595,7 @@ DXF 首次新建即保存空白文件，同路径会话复用；acad 创建未�
 
 只生成计划和确认令牌，绝不写图纸或文件。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此正式应用。
 
@@ -1612,7 +1612,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 只生成和校验操作计划，不写入 CAD。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`ok`、`report`、`stage`；其余业务字段见工具契约及实际回读。
 
@@ -1631,7 +1631,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 按矩形范围预览当前图纸的模型空间，先保存 PNG，再返回图片与绝对路径。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 创建 PNG 文件但不保存原图纸；返回 MCP 图片和 JSON 文字，include_image=false 仅返回文字路径。
 
@@ -1652,7 +1652,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 只读预览：纸框匹配→有效绘图区→指定内容与比例；有冲突不发确认令牌。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1677,7 +1677,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 将指定 acad 布局发布为 PDF；会创建文件，需事先核验页面设置及输出路径。
 
-模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1690,7 +1690,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 分页查询实体，返回 next_offset；避免一次列出整张大图。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1706,7 +1706,7 @@ DXF 可生成受能力限制的计划；unsupported_items 非空时不能据此�
 
 退出 AutoCAD（acad 模式），释放进程与文件锁，避免锁住 DWG 打不开。dxf 模式无进程，无需退出。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 acad 退出精确连接的实例，可能影响其中全部图纸；必须明确授权，DXF 不退出任何进程。
 
@@ -1718,7 +1718,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 显式重生成显示，通常在线型或样式设置后使用。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1728,7 +1728,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 先登记对象的编号、名称、类型和来源；不同内容的同编号登记会被拒绝，不自动保存。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：`created`、`object`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1740,7 +1740,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 重命名已有图层并回读核验，保护图层或重名冲突会被拒绝。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1753,7 +1753,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 按明确旧名称重命名纸空间布局，拒绝保护对象或同名冲突；不自动保存。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1766,7 +1766,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 按句柄旋转图元：绕基点 (base_x, base_y) 逆时针旋转 angle 度。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/editing.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1781,7 +1781,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 将当前图纸另存到受控目录，默认拒绝覆盖；返回实际保存路径。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1794,7 +1794,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 保存当前图纸到磁盘。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1804,7 +1804,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 切换当前活动图层，之后绘制的图元都放入该图层。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1816,7 +1816,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 按当前块引用的真实属性标签更新字符串值，返回已更新、未变和缺失标签。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1829,7 +1829,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 按明确字段设置毫米/公制 DWT 环境，并逐项读回 before/after。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1849,7 +1849,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 修改已有图层的颜色/线型/线宽。未指定的属性保持不变。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1869,7 +1869,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 兼容性工具：显式设置 LTSCALE。新流程优先用 cad_set_linetype_settings。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`message`、`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1881,7 +1881,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 设置 LTSCALE/CELTSCALE/MSLTSCALE/PSLTSCALE；不做图幅或比例决策。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/styles.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1897,7 +1897,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 切换绘图模式：acad（默认，直接操控本地 AutoCAD 画原生 .dwg）或 dxf（生成 .dxf 文件，无需 CAD）。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/document.py)。
 
 有图纸仍打开时禁止切换；先逐张明确保存或放弃后关闭。
 
@@ -1911,7 +1911,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 修剪图元（TRIM）：在离拾取点最近的切割交点处，把被修剪图元截断，保留拾取点一侧。
 
-模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：会改变状态、图纸或文件。入口：[源码](../src/cad_mcp/tools/drawing.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1927,7 +1927,7 @@ acad 退出精确连接的实例，可能影响其中全部图纸；必须明确
 
 按严格 DraftingProfile 2.0 逐项核对当前环境，返回差异和未验证项；只读。
 
-模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：dxf / acad；以能力说明为准。声明：只读。入口：[源码](../src/cad_mcp/tools/dwt.py)。
 
 DXF 可核对基础字段；打印资源、DWG 库及关联字段保留未验证。
 
@@ -1942,7 +1942,7 @@ DXF 可核对基础字段；打印资源、DWG 库及关联字段保留未验证
 
 检查通用构筑物、网络、标高、视图、表格及外部声明式规则。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/engineering.py)。
 
 返回：成功为 JSON。外层返回键：由运行时结果提供；其余业务字段见工具契约及实际回读。
 
@@ -1957,7 +1957,7 @@ DXF 可核对基础字段；打印资源、DWG 库及关联字段保留未验证
 
 独立读取纸张、图框及原生视口数据，不以模型图面体检替代布局检查。
 
-模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：仅 acad。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`；其余业务字段见工具契约及实际回读。
 
@@ -1982,7 +1982,7 @@ DXF 可核对基础字段；打印资源、DWG 库及关联字段保留未验证
 
 按清单核验源文件存在性与 SHA-256；不连接 CAD，不证明图框内容正确。
 
-模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/server.py)。
+模式：无需 CAD 后端（文件/模型/缓存）。声明：只读。入口：[源码](../src/cad_mcp/tools/layout.py)。
 
 返回：成功为 JSON。外层返回键：`ok`、`sheet_ids`、`source`、`template_id`；其余业务字段见工具契约及实际回读。
 
