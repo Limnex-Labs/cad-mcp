@@ -3344,7 +3344,8 @@ class AcadBackend(AcadLayoutMixin, AcadDwtMixin):
         self._check_doc()
         e = self._find(handle)
         if e is None:
-            return f"未找到句柄为 {handle} 的图元"
+            raise CadMcpError(f"未找到句柄为 {handle} 的图元", code="NOT_FOUND",
+                              hint="重新查询模型空间实体并核对十进制句柄")
         kind, layer = e.EntityName, e.Layer
         e.Delete()
         return f"已删除 {kind}（句柄 {handle}，图层 {layer}）"
@@ -3353,7 +3354,8 @@ class AcadBackend(AcadLayoutMixin, AcadDwtMixin):
         self._check_doc()
         e = self._find(handle)
         if e is None:
-            return f"未找到句柄为 {handle} 的图元"
+            raise CadMcpError(f"未找到句柄为 {handle} 的图元", code="NOT_FOUND",
+                              hint="重新查询模型空间实体并核对十进制句柄")
         e.Move(_pt(0, 0, 0), _pt(dx, dy, 0))
         return f"已移动图元 {handle}，位移 ({dx}, {dy})"
 

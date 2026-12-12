@@ -380,14 +380,12 @@ class DxfDwtMixin:
         exists = block_name in self.doc.blocks
         if exists and not replace:
             raise FileExistsError(f"块定义已存在，未覆盖: {block_name}")
+        sources = [(handle, self._require_entity(handle)) for handle in entity_handles]
         if exists:
             self.doc.blocks.delete_block(block_name, safe=True)
         block = self.doc.blocks.new(block_name, base_point=tuple(base_point))
         copied = []
-        for handle in entity_handles:
-            entity = self._get_entity(handle)
-            if entity is None:
-                raise ValueError(f"图元句柄不存在: {handle}")
+        for handle, entity in sources:
             block.add_entity(entity.copy())
             copied.append(handle)
         tags = set()

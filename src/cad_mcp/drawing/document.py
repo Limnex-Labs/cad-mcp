@@ -12,6 +12,7 @@ import io
 import hashlib
 import math
 import os
+import tempfile
 from uuid import uuid4
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Sequence, Tuple
@@ -43,7 +44,7 @@ from cad_mcp.core.registry import (
     pack_metadata,
     unpack_metadata,
 )
-from cad_mcp.core.runtime import health_metadata
+from cad_mcp.core.runtime import CadMcpError, health_metadata
 from cad_mcp.core.open_paths import resolve_open_drawing_path
 from cad_mcp.drawing.hatch_regions import fill_dxf_region
 
@@ -170,6 +171,29 @@ class CadDocument(DxfDwtMixin):
 
     # ---------- 文档管理 ----------
 
+    @staticmethod
+    def _save_verified(doc: ezdxf.document.Drawing, path: Path, *, overwrite: bool) -> None:
+        """在目标目录完整写出并重新打开 DXF，验证通过后再发布。"""
+        original = doc.filename
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".dxf", delete=False) as stream:
+            temporary = Path(stream.name)
+        try:
+            doc.saveas(temporary)
+            ezdxf.readfile(temporary)
+            if overwrite:
+                temporary.replace(path)
+            elif os.name == "nt":
+                # Windows 的重命名在目标已存在时失败，避免覆盖并发创建的文件。
+                temporary.rename(path)
+            else:
+                os.link(temporary, path)
+            doc.filename = str(path)
+        except Exception:
+            doc.filename = original
+            raise
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def new_drawing(self, filename: str,
                     template_path: Optional[str] = None) -> Dict[str, Any]:
         """新建空白 DXF；DWT 模板只属于 acad 模式。"""
@@ -195,7 +219,7 @@ class CadDocument(DxfDwtMixin):
             if name not in doc.layers:
                 doc.layers.add(name, color=color)
         # Prepare and persist the new drawing before changing the active session.
-        doc.saveas(path)
+        self._save_verified(doc, path, overwrite=False)
         self._stash_drawing()
         self.drawing_id = uuid4().hex
         self._environment_revision = None
@@ -243,7 +267,7 @@ class CadDocument(DxfDwtMixin):
     def save(self) -> str:
         """保存当前图纸。"""
         self._check_doc()
-        self.doc.saveas(self.current_path)
+        self._save_verified(self.doc, self.current_path, overwrite=True)
         return f"已保存: {self.current_path}"
 
     def close_drawing(self, save: bool = False) -> str:
@@ -278,7 +302,7 @@ class CadDocument(DxfDwtMixin):
             path = path.with_suffix(".dxf")
         if path.exists() and not overwrite:
             raise FileExistsError(f"目标文件已存在，未覆盖: {path}")
-        self.doc.saveas(path)
+        self._save_verified(self.doc, path, overwrite=overwrite)
         self.current_path = path
         self._stash_drawing()
         return {"message": f"已另存为: {path}", "path": str(path), "mode": "dxf",
@@ -300,9 +324,12 @@ class CadDocument(DxfDwtMixin):
             t = e.dxftype()
             counts[t] = counts.get(t, 0) + 1
         fname = self.current_path.name if self.current_path else "未保存"
+        units = self.get_drawing_settings()["insertion_units"]
+        label = {"millimeters": "毫米", "centimeters": "厘米", "meters": "米",
+                 "inches": "英寸", "feet": "英尺", "unitless": "无单位"}.get(units, units or "无法验证")
         return (
             f"文件: {fname}\n"
-            f"单位: 毫米\n"
+            f"单位: {label}\n"
             f"图层({len(layers)}): {', '.join(layers)}\n"
             f"图元统计: {', '.join(f'{k}×{v}' for k, v in counts.items())}"
         )
@@ -880,9 +907,9 @@ class CadDocument(DxfDwtMixin):
         )
         try:
             for entity in entities:
-                entity.destroy()
+                self.msp.delete_entity(entity)
         except Exception:
-            result.destroy()
+            self.msp.delete_entity(result)
             raise
         return {
             "type": "LWPOLYLINE",
@@ -1390,7 +1417,7 @@ class CadDocument(DxfDwtMixin):
             if not verified:
                 raise RuntimeError(f"填充写入后读回不一致: {readback}")
             if created_boundary is not None and not keep_boundary:
-                created_boundary.destroy()
+                self.msp.delete_entity(created_boundary)
                 created_boundary = None
             return {
                 "mode": "dxf",
@@ -1466,23 +1493,16 @@ class CadDocument(DxfDwtMixin):
             raise ValueError("图块名不能为空")
         if name in self.doc.blocks:
             raise ValueError(f"图块 {name} 已存在")
+        sources = [self._require_entity(h) for h in handles]
+        if not sources or len({e.dxf.handle for e in sources}) != len(sources):
+            raise ValueError("创建图块需要非空且不重复的图元句柄")
+        copies = [e.copy() for e in sources]
         blk = self.doc.blocks.new(name=name, base_point=(base_x, base_y))
-        moved = 0
-        for h in handles:
-            e = self._get_entity(h)
-            if e is None:
-                continue
-            try:
-                copy = e.copy()
-                copy.dxf.layer = e.dxf.layer
-                blk.add_entity(copy)     # 放入块定义（自动分配块内句柄）
-                e.destroy()              # 移除原图元
-                moved += 1
-            except Exception:
-                pass
-        if moved == 0:
-            del self.doc.blocks[name]    # 空块直接删掉
-            raise ValueError("没有找到可打包的图元")
+        for copy in copies:
+            blk.add_entity(copy)
+        for entity in sources:
+            self.msp.delete_entity(entity)
+        moved = len(sources)
         return f"已创建图块 {name}（{moved} 个图元，基点 {base_x},{base_y}）"
 
     def insert_block(self, name: str, x: float, y: float, rotation: float = 0,
@@ -1712,7 +1732,21 @@ class CadDocument(DxfDwtMixin):
                 + (f"；后面还有数据，请用 offset={offset + len(rows)} 继续" if has_more else "；已到末页"))
         return "\n".join(rows) + note
 
-    def _get_entity(self, handle: str):
+    def _get_entity(self, handle: str) -> Any | None:
+        """普通操作只能访问当前模型空间的顶层图元。"""
+        entity = self._lookup_entity(handle)
+        if entity is not None and entity.dxf.get("owner") != self.msp.layout_key:
+            raise ValueError("仅支持模型空间实体，不支持块定义、纸空间或非图形对象")
+        return entity
+
+    def _require_entity(self, handle: str) -> Any:
+        entity = self._get_entity(handle)
+        if entity is None:
+            raise CadMcpError(f"未找到句柄为 {handle} 的图元", code="NOT_FOUND",
+                              hint="重新查询模型空间实体并核对十进制句柄")
+        return entity
+
+    def _lookup_entity(self, handle: str) -> Any | None:
         """按句柄（十进制字符串）从文档实体库取图元。
 
         ezdxf 实体库的键是十六进制字符串，故查找时把十进制句柄转回十六进制。
@@ -1731,51 +1765,44 @@ class CadDocument(DxfDwtMixin):
     def delete_entity(self, handle: str) -> str:
         """按句柄删除图元。"""
         self._check_doc()
-        e = self._get_entity(handle)
-        if e is None:
-            return f"未找到句柄为 {handle} 的图元"
+        e = self._require_entity(handle)
         kind, layer = e.dxftype(), e.dxf.layer
-        e.destroy()
+        self.msp.delete_entity(e)
         return f"已删除 {kind}（句柄 {handle}，图层 {layer}）"
 
     def move_entity(self, handle: str, dx: float, dy: float) -> str:
         """按句柄移动图元（位移 dx, dy）。"""
         self._check_doc()
-        e = self._get_entity(handle)
-        if e is None:
-            return f"未找到句柄为 {handle} 的图元"
+        e = self._require_entity(handle)
         e.translate(dx, dy, 0)
         return f"已移动图元 {handle}，位移 ({dx}, {dy})"
 
     def copy_entity(self, handle: str, dx: float, dy: float) -> Dict[str, Any]:
         """复制图元并偏移 (dx, dy)，返回新副本句柄。原图元保持不变。"""
         self._check_doc()
-        e = self._get_entity(handle)
-        if e is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
+        e = self._require_entity(handle)
         new_e = e.copy()                 # ezdxf 的 copy() 返回独立副本（不挂任何容器）
         new_e.dxf.layer = e.dxf.layer
         self.msp.add_entity(new_e)       # 加入模型空间并分配新句柄
         try:
             new_e.translate(dx, dy, 0)
         except NotImplementedError:
-            new_e.destroy()
+            self.msp.delete_entity(new_e)
             raise ValueError(f"图元类型 {e.dxftype()} 暂不支持复制平移")
         return {"type": e.dxftype(), "handle": self._handle_str(new_e.dxf.handle),
                 "layer": new_e.dxf.layer, "copied_from": handle}
 
     def _copy_and_translate(self, e, dx: float, dy: float):
         """复制单个图元并平移，返回新句柄；平移失败（类型不支持）则返回 None。"""
+        new_e = None
         try:
             new_e = e.copy()
             new_e.dxf.layer = e.dxf.layer
             self.msp.add_entity(new_e)
             new_e.translate(dx, dy, 0)
         except NotImplementedError:
-            try:
-                new_e.destroy()
-            except Exception:
-                pass
+            if new_e is not None and new_e.is_alive and new_e.dxf.owner == self.msp.layout_key:
+                self.msp.delete_entity(new_e)
             return None
         return self._handle_str(new_e.dxf.handle)
 
@@ -1797,10 +1824,8 @@ class CadDocument(DxfDwtMixin):
         if col_spacing == 0 and cols > 1:
             raise ValueError("多列时列距不能为 0")
         created = []
-        for h in handles:
-            e = self._get_entity(h)
-            if e is None:
-                continue
+        sources = [self._require_entity(h) for h in handles]
+        for e in sources:
             for r in range(rows):
                 for c in range(cols):
                     if r == 0 and c == 0:
@@ -1828,10 +1853,8 @@ class CadDocument(DxfDwtMixin):
             total_angle = 180                # 2 个整圈会重合，按半圈处理更合理
         full = total_angle >= 359.999
         created = []
-        for h in handles:
-            e = self._get_entity(h)
-            if e is None:
-                continue
+        sources = [self._require_entity(h) for h in handles]
+        for e in sources:
             for i in range(1, count):
                 ang = i * (total_angle / count if full else total_angle / (count - 1))
                 rad = math.radians(ang)
@@ -1848,10 +1871,7 @@ class CadDocument(DxfDwtMixin):
                 try:
                     new_e.transform(m)
                 except NotImplementedError:
-                    try:
-                        new_e.destroy()
-                    except Exception:
-                        pass
+                    self.msp.delete_entity(new_e)
                     continue
                 created.append(self._handle_str(new_e.dxf.handle))
         if not created:
@@ -1871,10 +1891,8 @@ class CadDocument(DxfDwtMixin):
         if dx == 0 and dy == 0:
             raise ValueError("位移 (dx, dy) 不能同时为 0")
         created = []
-        for h in handles:
-            e = self._get_entity(h)
-            if e is None:
-                continue
+        sources = [self._require_entity(h) for h in handles]
+        for e in sources:
             for i in range(1, copies + 1):
                 h2 = self._copy_and_translate(e, dx * i, dy * i)
                 if h2 is not None:
@@ -1966,9 +1984,7 @@ class CadDocument(DxfDwtMixin):
     def rotate_entity(self, handle: str, base_x: float, base_y: float, angle: float) -> str:
         """旋转图元：绕基点 (base_x, base_y) 逆时针旋转 angle 度。"""
         self._check_doc()
-        e = self._get_entity(handle)
-        if e is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
+        e = self._require_entity(handle)
         from ezdxf.math import Matrix44
         # 平移到原点 → 绕 Z 旋转 → 平移回：Matrix44 列向量约定，m1*m2 表示先应用 m2
         m = (Matrix44.translate(base_x, base_y, 0) *
@@ -1983,9 +1999,7 @@ class CadDocument(DxfDwtMixin):
     def mirror_entity(self, handle: str, x1: float, y1: float, x2: float, y2: float) -> str:
         """镜像图元：关于直线 (x1,y1)-(x2,y2) 镜像。"""
         self._check_doc()
-        e = self._get_entity(handle)
-        if e is None:
-            raise ValueError(f"未找到句柄为 {handle} 的图元")
+        e = self._require_entity(handle)
         dx, dy = x2 - x1, y2 - y1
         length = math.hypot(dx, dy)
         if length == 0:
@@ -2074,7 +2088,7 @@ class CadDocument(DxfDwtMixin):
     def set_entity_metadata(self, handle: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
         """把环境工程语义 ID 和摘要写入实体 XData。"""
         self._check_doc()
-        entity = self._get_entity(handle)
+        entity = self._lookup_entity(handle)
         if entity is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
         if XDATA_APP_NAME not in self.doc.appids:
@@ -2149,14 +2163,14 @@ class CadDocument(DxfDwtMixin):
 
     def get_entity_state_hash(self, handle: str) -> str:
         self._check_doc()
-        entity = self._get_entity(handle)
+        entity = self._lookup_entity(handle)
         if entity is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
         return self._entity_state_hash(entity)
 
     def get_entity_metadata(self, handle: str) -> Optional[Dict[str, Any]]:
         self._check_doc()
-        entity = self._get_entity(handle)
+        entity = self._lookup_entity(handle)
         if entity is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
         try:
