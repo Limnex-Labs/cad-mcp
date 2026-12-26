@@ -2,20 +2,20 @@
 
 ## Why
 
-基准 `9a77f0d5a3a6f47a80648ec3a63a8d9a50afebc3` 的 DXF 实测暴露了非原点变换错位、空范围扩大和预览偏差。静态审查另发现文档归属、并发发布与失败恢复风险，详见 [Issue #1 的逐项证据](https://github.com/Limnex-Labs/cad-mcp/issues/1#issuecomment-8098186346)。
+基准 `9a77f0d5a3a6f47a80648ec3a63a8d9a50afebc3` 的 DXF 实测暴露了非原点变换错位、空范围扩大和预览偏差。静态审查另发现文档归属、并发发布与失败恢复风险，详见 [Issue #1 的首批 96 项证据](https://github.com/Limnex-Labs/cad-mcp/issues/1#issuecomment-8098186346) 和 [CI 补录的两项证据](https://github.com/Limnex-Labs/cad-mcp/issues/1#issuecomment-8099387841)。
 
 ## What Changes
 
-- 将 92 项修复分成九项能力，每项以 AUD 编号关联独立验收场景和后续任务。
+- 将 94 项修复分成九项能力，每项以 AUD 编号关联独立验收场景和后续任务。
 - 优先确保写入只影响已核实的对象，失败时区分未开始、已恢复、结果未知。保留合法工具调用及已存图纸。
 - 仅交付规格供 Gate 1 盲审冻结。Owner 明确要求先不要合并，严禁合并。
 
 |处置|P0-Critical|P1-High|P2-Medium|P3-Low|合计|
 |---|---:|---:|---:|---:|---:|
-|本轮纳入修复|0|42|46|4|92|
+|本轮纳入修复|0|42|48|4|94|
 |触发高危须Owner裁决|0|2|1|0|3|
 |仅记录暂不改|0|0|1|0|1|
-|合计|0|44|48|4|96|
+|合计|0|44|50|4|98|
 
 下列映射中每行均为本轮纳入修复。其余四项不得转入实施清单。
 
@@ -31,7 +31,7 @@
 - `model-checks`　校核、规格比较和明细表（AUD-044、AUD-045、AUD-046、AUD-047、AUD-048、AUD-049、AUD-090、AUD-094）
 - `worker-session`　进程隔离和诊断（AUD-058、AUD-059、AUD-060、AUD-061、AUD-062、AUD-063、AUD-064）
 - `local-configuration`　本地配置及命令退出状态（AUD-065、AUD-066、AUD-067、AUD-068、AUD-069、AUD-071、AUD-096）
-- `verification-tools`　安装、回归和手工验证入口（AUD-072、AUD-073、AUD-074、AUD-075、AUD-076、AUD-078、AUD-079、AUD-080、AUD-081、AUD-082、AUD-083、AUD-084、AUD-085、AUD-091、AUD-092、AUD-093）
+- `verification-tools`　安装、回归和手工验证入口（AUD-072、AUD-073、AUD-074、AUD-075、AUD-076、AUD-078、AUD-079、AUD-080、AUD-081、AUD-082、AUD-083、AUD-084、AUD-085、AUD-091、AUD-092、AUD-093、AUD-097、AUD-098）
 
 ### Modified Capabilities
 
@@ -45,7 +45,7 @@
 
 ## Risk Level
 
-**High-Risk**。初评覆盖完整清单，以下红线命中项已从 92 项执行范围隔离。评审通过不代表批准高危变更。
+**High-Risk**。初评覆盖完整清单，以下红线命中项已从 94 项执行范围隔离。评审通过不代表批准高危变更。
 
 1. **Normal**　不改工作流、CI/CD、Actions 权限、Rulesets、CODEOWNERS 或安全策略。本地脚本仅修正原有流程的退出状态与隔离。
 2. **High-Risk**　AUD-070 涉及环境变量决定的目录边界，待裁决。无认证、凭据、付费或公开外发接口变更。

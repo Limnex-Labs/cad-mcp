@@ -138,6 +138,8 @@
 - [ ] 9.14 AUD-091　`tests/unit/test_health.py`　把原生依赖隔离到对应测试，保留实际断言。回归验证无 COM 时可收集执行两项 DXF 健康测试，原生项按依赖门控。
 - [ ] 9.15 AUD-092　`tools/manual/smoke_new_capabilities.py`　局部固定 DXF 和全量工具集。回归验证父环境为 layout 时仍验证全量工具且无原生连接。
 - [ ] 9.16 AUD-093　`tools/manual/smoke_stdio.py`　按请求号接收并验证结果结构、服务名和错误。回归验证夹杂通知不误判，握手错误或结果缺失时非零退出且不打印握手通过。
+- [ ] 9.17 AUD-097　移除 `pyproject.toml` 中固定的 basetemp，保留其他 pytest 设置。干净副本并发运行两个 portable 子集，核对各自的 9 项基准用例均通过且临时目录互相独立。
+- [ ] 9.18 AUD-098　在 `tools/generate_tool_reference.py` 的只读检查和 `tests/unit/test_documentation.py` 中共用限定范围的比较逻辑。在四个支持版本上按同号场景做正反例测试，核对未改生成内容和文档。
 
 ## 10. 联合验收
 
@@ -145,7 +147,7 @@
 - [ ] 10.2 在无 COM 环境运行 DXF portable、toolsets、package_layout 和健康测试的 DXF 子集，核对不加载原生依赖。运行 `uv build --wheel`，用隔离环境验证模块命令和已安装入口的退出码一致。
 - [ ] 10.3 回归直连和 webcodex 下的严格与兼容策略，比较工具清单、参数结构及错误信封。确认无工具增删或破坏性协议变化。
 - [ ] 10.4 获授权后仅在隔离测试图运行受影响的 acad 用例，记录原文档列表、当前层、几何和写入前后证据。条件不具备时保留待验，不以模拟结果勾选实机验收。
-- [ ] 10.5 执行 `openspec validate cad-mcp-code-audit --strict --json`，逐项关联 92 个编号与测试证据，核对仅实现纳入项且未改文档和工作流。
+- [ ] 10.5 执行 `openspec validate cad-mcp-code-audit --strict --json`，逐项关联 94 个编号与测试证据，核对仅实现纳入项且未改文档和工作流。
 
 ## Workflow follow-up
 
