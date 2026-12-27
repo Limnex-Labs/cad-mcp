@@ -62,7 +62,7 @@ def main() -> None:
     """Run the CAD MCP server over stdio."""
     from cad_mcp.core.isolation import install_isolated_execution
 
-    supervisor = install_isolated_execution(mcp, _FULL_TOOL_REGISTRY, mode=_SETTINGS.mode)
+    supervisor = install_isolated_execution(mcp, _FULL_TOOL_REGISTRY, mode=_SETTINGS.mode, semantic_policy=_SETTINGS.semantic_policy)
     try:
         mcp.run()
     finally:

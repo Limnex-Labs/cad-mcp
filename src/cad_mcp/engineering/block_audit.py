@@ -644,6 +644,8 @@ def _json_pointer(document: Any, pointer: str) -> Any:
             current = current[token]
         elif isinstance(current, list):
             try:
+                if not token.isascii() or not token.isdecimal() or (len(token) > 1 and token[0] == "0"):
+                    return _MISSING
                 current = current[int(token)]
             except (ValueError, IndexError):
                 return _MISSING
@@ -652,8 +654,18 @@ def _json_pointer(document: Any, pointer: str) -> Any:
     return current
 
 
+def _equal(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return actual is expected
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(_equal(a, b) for a, b in zip(actual, expected))
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(_equal(v, expected[k]) for k, v in actual.items())
+    return actual == expected
+
+
 def _within(actual: Any, expected: Any, tolerance: float) -> bool:
-    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+    if type(actual) in (int, float) and type(expected) in (int, float):
         return abs(float(actual) - float(expected)) <= tolerance
     if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)):
         return len(actual) == len(expected) and all(
@@ -676,21 +688,21 @@ def compare_check(actual_document: Dict[str, Any], check: BlockCheck) -> Dict[st
         }
     try:
         if check.operator == "equals":
-            passed = actual == check.expected
+            passed = _equal(actual, check.expected)
         elif check.operator == "within":
             passed = _within(actual, check.expected, float(check.tolerance))
-        elif check.operator == "unordered_equals":
-            passed = Counter(json.dumps(item, ensure_ascii=False, sort_keys=True) for item in actual) == Counter(
-                json.dumps(item, ensure_ascii=False, sort_keys=True) for item in check.expected
-            )
-        elif check.operator == "contains":
-            if isinstance(actual, list):
-                passed = all(item in actual for item in check.expected)
-            elif isinstance(actual, str):
-                passed = str(check.expected) in actual
+        elif check.operator in {"unordered_equals", "contains"}:
+            if isinstance(actual, list) and isinstance(check.expected, list):
+                counts = [Counter(json.dumps(v, sort_keys=True) for v in values)
+                          for values in (actual, check.expected)]
+                passed = counts[0] == counts[1] if check.operator == "unordered_equals" else counts[0] >= counts[1]
+            elif check.operator == "contains" and isinstance(actual, str) and isinstance(check.expected, str):
+                passed = check.expected in actual
             else:
-                raise TypeError("contains 只支持列表或字符串")
+                raise TypeError("集合或文本比较类型不匹配")
         else:
+            if any(type(v) not in (int, float) for v in (actual, *check.expected.values())):
+                raise TypeError("区间比较仅支持数值")
             passed = float(check.expected["min"]) <= float(actual) <= float(check.expected["max"])
     except (TypeError, ValueError, KeyError):
         return {

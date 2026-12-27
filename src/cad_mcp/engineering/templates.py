@@ -168,17 +168,85 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def _signature(path: Path) -> tuple[int, int, str] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, sha256_file(path)
+
+
+class _Publication:
+    """只恢复仍由本次发布占有且字节未变的目标。"""
+
+    def __init__(self, path: Path, replace: bool):
+        self.path = path
+        self.before = _signature(path)
+        if self.before and not replace:
+            raise FileExistsError(f"目标已存在，未覆盖: {path}")
+        self.backup: Path | None = None
+        self.published: tuple[int, int, str] | None = None
+
+    def publish(self, temp: Path) -> None:
+        receipt = _signature(temp)
+        if not receipt:
+            raise FileNotFoundError(temp)
+        if self.before:
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=f".{self.path.stem}.",
+                                             suffix=".backup.dwg", delete=False) as stream:
+                self.backup = Path(stream.name)
+                with open_shared_read(self.path) as source:
+                    shutil.copyfileobj(source, stream)
+            if sha256_file(self.backup) != self.before[2] or _signature(self.path) != self.before:
+                raise RuntimeError(f"备份或发布目标已变化，未覆盖: {self.path}")
+            os.replace(temp, self.path)
+        else:
+            os.link(temp, self.path)
+        self.published = receipt
+        if _signature(self.path) != receipt:
+            raise RuntimeError("发布后文件身份或内容不符")
+
+    def restore(self, original: Exception) -> None:
+        if not self.published:
+            return
+        try:
+            if _signature(self.path) != self.published:
+                raise RuntimeError("发布后目标已被替换或修改")
+            if self.before is None:
+                self.path.unlink()
+            else:
+                if self.backup is None or sha256_file(self.backup) != self.before[2]:
+                    raise RuntimeError("无法核实原始备份")
+                with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
+                    staged = Path(stream.name)
+                    with self.backup.open("rb") as source:
+                        shutil.copyfileobj(source, stream)
+                try:
+                    if sha256_file(staged) != self.before[2] or _signature(self.path) != self.published:
+                        raise RuntimeError("恢复前复核失败")
+                    os.replace(staged, self.path)
+                    if sha256_file(self.path) != self.before[2]:
+                        raise RuntimeError("恢复内容不符")
+                finally:
+                    staged.unlink(missing_ok=True)
+            self.published = None
+        except Exception as exc:
+            error = RuntimeError(f"{original}；恢复未核实: {exc}，保留备份: {self.backup}")
+            error.rollback_status = "failed_or_unverified"
+            raise error from original
+
+
 def copy_template_source(
     source_path: str | Path,
     output_path: str | Path,
     overwrite: bool = False,
+    *, publication: _Publication | None = None,
 ) -> Path:
     """按字节复制只读模板；源文件即使在 AutoCAD 中打开也可读取。"""
 
     source = Path(source_path).expanduser().resolve()
     output = Path(output_path).expanduser().resolve()
-    if output.exists() and not overwrite:
-        raise FileExistsError(f"工作副本已存在，未覆盖: {output}")
+    operation = publication or _Publication(output, overwrite)
     output.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Optional[Path] = None
     try:
@@ -193,14 +261,18 @@ def copy_template_source(
             with open_shared_read(source) as input_stream:
                 shutil.copyfileobj(input_stream, output_stream, length=1024 * 1024)
         shutil.copystat(source, temp_path)
-        if output.exists() and not overwrite:
-            raise FileExistsError(f"工作副本已存在，未覆盖: {output}")
-        os.replace(temp_path, output)
-        temp_path = None
-    except Exception:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+        if sha256_file(temp_path) != sha256_file(source):
+            raise RuntimeError("暂存副本与源文件不符")
+        operation.publish(temp_path)
+    except Exception as exc:
+        if publication is None:
+            operation.restore(exc)
         raise
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    if publication is None and operation.backup:
+        operation.backup.unlink()
     return output
 
 

@@ -764,3 +764,295 @@ def test_template_anchor_text_is_bound_during_strict_creation(strict, monkeypatc
     from cad_mcp.core.semantics import entity_metadata
     metadata = entity_metadata(strict, entity)
     assert metadata["project_id"] == "P1" and metadata["role"] == "图框标题"
+
+
+class _AuditBlocks(_Collection):
+    def Add(self, point, name):
+        block = _Collection()
+        block.Origin, block.Name = tuple(point), name
+        self.items[name] = block
+        return block
+
+
+class _AuditAcad(_AcadDouble):
+    make_block = AcadBackend.make_block
+    _batch_sources = AcadBackend._batch_sources
+    mirror_entity = AcadBackend.mirror_entity
+
+    def __init__(self):
+        super().__init__()
+        self.doc.Blocks = _AuditBlocks()
+        self.doc.CopyObjects = self._copy
+        self.msp.InsertBlock = self._insert
+        self.fault = None
+        self.active_layer = "0"
+
+    @property
+    def msp(self):
+        return self.doc.Layouts.Item(0).Block
+
+    def _find(self, handle):
+        return self.msp.items.get(str(int(handle)))
+
+    def _block_exists(self, name):
+        return name in self.doc.Blocks.items
+
+    @staticmethod
+    def _copy(objects, block):
+        for item in objects:
+            clone = copy.copy(item)
+            block.items[item.Handle] = clone
+
+    def _insert(self, point, name, sx, sy, sz, angle):
+        if self.fault == "insert":
+            raise RuntimeError("insert")
+        ref = _Circle(300, 0, 0, 0)
+        ref.EntityName, ref.Name = "AcDbBlockReference", name
+        ref.InsertionPoint = tuple(point)
+        ref.XScaleFactor, ref.YScaleFactor, ref.ZScaleFactor, ref.Rotation = sx, sy, sz, angle
+        self.msp.items["300"] = ref
+        return ref
+
+    def seed(self):
+        line = _Circle(100, 0, 0, 1)
+        line.EntityName = "AcDbLine"
+        line.StartPoint, line.EndPoint = (11, 5, 0), (12, 7, 0)
+
+        def reflect(first, second):
+            assert first[0] == second[0] == 10
+            clone = copy.copy(line)
+            clone.Handle = "12C"
+            clone.StartPoint, clone.EndPoint = (9, 5, 0), (8, 7, 0)
+            self.msp.items["300"] = clone
+            return clone
+
+        def remove(key):
+            if self.fault == "delete" and key == "101":
+                raise RuntimeError("delete")
+            del self.msp.items[key]
+
+        line.Mirror = reflect
+        self.msp.items = {"100": line, "101": _Circle(101, 14, 8, 2), "102": _Circle(102, 2, 2, 1)}
+        for key, item in self.msp.items.items():
+            item.Delete = lambda k=key: remove(k)
+        return list(self.msp.items)
+
+    def _rollback_undo(self, started):
+        blocks = self.doc.Blocks
+        ok = super()._rollback_undo(started)
+        if self.fault == "orphan":
+            self.doc.Blocks = blocks
+        return ok
+
+
+def _audit_state(cad):
+    from cad_mcp.core.semantics import _transaction_state, entity_metadata
+
+    blocks = {}
+    if isinstance(cad, CadDocument):
+        for b in cad.doc.blocks:
+            blocks[b.name] = (
+                tuple(b.block.dxf.base_point),
+                [(cad._entity_state_hash(e), entity_metadata(cad, e)) for e in b],
+            )
+    else:
+        for name, b in cad.doc.Blocks.items.items():
+            blocks[name] = (
+                b.Origin,
+                [(cad._entity_state_hash(e), entity_metadata(cad, e)) for e in b.items.values()],
+            )
+    return _transaction_state(cad), blocks
+
+
+@pytest.mark.parametrize("policy", ["legacy", "strict"])
+@pytest.mark.parametrize("gateway", [False, True])
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "case"),
+    [
+        (op, case)
+        for op in ("mirror", "block")
+        for case in ("explicit", "inherit", "missing", "unregistered", "conflict", "readback", "lost")
+    ]
+    + [("block", case) for case in ("single", "delete", "insert", "identity", "orphan")],
+)
+def test_aud005_009_matrix(strict, monkeypatch, policy, gateway, native, operation, case):
+    from cad_mcp.core import semantics
+    from cad_mcp.drawing import autocad
+    from unittest.mock import Mock
+
+    cad = _AuditAcad() if native else strict
+    monkeypatch.setattr(server, "_backend", cad)
+    monkeypatch.setattr(server, "_SETTINGS", replace(server._SETTINGS, semantic_policy=policy))
+    register()
+    register("explicit")
+    if native:
+        handles = cad.seed()
+        monkeypatch.setattr(autocad.win32com.client, "VARIANT", lambda code, data: data)
+    else:
+        handles = [
+            cad.draw_line(11, 5, 12, 7)["handle"],
+            cad.draw_circle(14, 8, 2)["handle"],
+            cad.draw_circle(2, 2, 1)["handle"],
+        ]
+    block = operation == "block"
+    selected = handles[:2] if block and case != "single" else handles[:1]
+    for h in selected:
+        data = dict(project_id="P1", semantic_id="tank-01", role="source", view_id="plan", entity_uid=h)
+        if h == selected[-1]:
+            if case == "missing":
+                continue
+            if case == "unregistered":
+                data["semantic_id"] = "unknown"
+            if case == "conflict":
+                if block:
+                    data["role"] = "different"
+                else:
+                    data["object_id"] = "explicit"
+        cad.set_entity_metadata(h, data)
+    before = _audit_state(cad)
+    before_entities = drawing_entities(cad)
+    original = {
+        h: (cad._entity_state_hash(e), semantics.entity_metadata(cad, e))
+        for h, e in before_entities.items()
+    }
+    name = "cad_make_block" if block else "cad_mirror_entity"
+    params = (
+        dict(name="PACK", handles=selected, base_x=10, base_y=5, annotative=False)
+        if block
+        else dict(handle=handles[0], x1=10, y1=0, x2=10, y2=10)
+    )
+    if case == "explicit":
+        params["semantic"] = binding("explicit", "result").model_dump()
+
+    def call():
+        if gateway:
+            return json.loads(
+                asyncio.run(
+                    server._gateway_call(
+                        server.GatewayCallParams(tool_name=name, arguments={"params": params})
+                    )
+                )
+            )
+        model = server.MakeBlockInput if block else server.MirrorEntityInput
+        return json.loads(getattr(server, name)(model(**params)))
+
+    method = "make_block" if block else "mirror_entity"
+    action = Mock(wraps=getattr(cad, method))
+    monkeypatch.setattr(cad, method, action)
+    setter = Mock(wraps=cad.set_entity_metadata)
+    monkeypatch.setattr(cad, "set_entity_metadata", setter)
+    if case in {"missing", "unregistered", "conflict"}:
+        for _ in range(2):
+            response = call()
+            assert not response["ok"], response
+            assert (
+                response["error_detail"]["code"]
+                == {
+                    "missing": "SEMANTIC_REQUIRED",
+                    "unregistered": "SEMANTIC_NOT_FOUND",
+                    "conflict": "SEMANTIC_CONFLICT",
+                }[case]
+            )
+            action.assert_not_called()
+            setter.assert_not_called()
+            assert _audit_state(cad) == before
+            selected.reverse()
+        return
+    if case in {"readback", "lost", "orphan"}:
+        monkeypatch.setattr(semantics, "_verify_metadata", Mock(side_effect=RuntimeError("readback")))
+    if case == "identity":
+        setter.side_effect = RuntimeError("identity")
+    if native:
+        cad.fault = case
+        cad.fail_rollback = case == "lost"
+    elif case in {"delete", "insert"}:
+        target = "delete_entity" if case == "delete" else "add_blockref"
+        monkeypatch.setattr(cad.msp, target, Mock(side_effect=RuntimeError(target)))
+    elif case in {"orphan", "lost"}:
+        original_read = semantics.ezdxf.read
+
+        def restore(stream):
+            doc = original_read(stream)
+            if case == "orphan":
+                doc.blocks.new("PACK", base_point=(10, 5))
+            else:
+                doc.modelspace().add_point((0, 0))
+            return doc
+
+        monkeypatch.setattr(semantics.ezdxf, "read", restore)
+    response = call()
+    if case in {"readback", "lost", "orphan", "identity", "delete", "insert"}:
+        assert not response["ok"], response
+        restored = _audit_state(cad)
+        if case in {"lost", "orphan"}:
+            if case == "orphan":
+                assert restored[0] == before[0] and set(restored[1]) == set(before[1]) | {"PACK"}
+            assert response["error_detail"]["code"] == "EXECUTION_UNKNOWN", response
+            assert cad._semantic_write_blocked and not call()["ok"]
+            assert action.call_count == 1
+        else:
+            assert restored == before
+            assert response["error_detail"]["details"]["rollback_status"] == "succeeded", response
+        return
+    assert response["ok"], response
+    after = drawing_entities(cad)
+    added = set(after) - set(handles)
+    assert len(added) == 1
+    assert set(handles) - set(after) == (set(selected) if block else set())
+    for key in set(handles) & set(after):
+        assert (
+            cad._entity_state_hash(after[key]),
+            semantics.entity_metadata(cad, after[key]),
+        ) == original[key]
+    result = after[added.pop()]
+    meta = semantics.entity_metadata(cad, result)
+    assert meta["entity_uid"] not in handles and meta["materialized_hash"] == cad._entity_state_hash(
+        result
+    )
+    assert (meta["project_id"], meta["semantic_id"], meta["role"], meta["view_id"]) == (
+        "P1",
+        "explicit" if case == "explicit" else "tank-01",
+        "result" if case == "explicit" else "source",
+        "plan",
+    )
+    if block:
+        if native:
+            definition = cad.doc.Blocks.Item(result.Name)
+            assert result.Name == "PACK" and result.InsertionPoint == definition.Origin == (10, 5, 0)
+            assert (result.XScaleFactor, result.YScaleFactor, result.ZScaleFactor, result.Rotation) == (
+                1,
+                1,
+                1,
+                0,
+            )
+            items = list(definition.items.values())
+        else:
+            assert result.dxf.name == "PACK" and result.dxf.insert == (10, 5, 0)
+            items = list(result.virtual_entities())
+        assert len(items) == len(selected)
+        line = items[0]
+        if len(items) == 2:
+            circle = items[1]
+            assert tuple(circle.Center if native else circle.dxf.center) == pytest.approx(
+                (14, 8, 0), abs=1e-8
+            )
+            assert (circle.Radius if native else circle.dxf.radius) == pytest.approx(2, abs=1e-8)
+    else:
+        line = result
+    assert tuple(line.StartPoint if native else line.dxf.start) == pytest.approx(
+        (11 if block else 9, 5, 0), abs=1e-8
+    )
+    assert tuple(line.EndPoint if native else line.dxf.end) == pytest.approx(
+        (12 if block else 8, 7, 0), abs=1e-8
+    )
+
+
+def test_aud009_dimension_block_without_width(tmp_path):
+    from cad_mcp.core.semantics import _block_table
+
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("dimension.dxf")
+    cad.draw_dimension(0, 0, 4000, 0)
+    before = _block_table(cad)
+    assert before and before == _block_table(cad)

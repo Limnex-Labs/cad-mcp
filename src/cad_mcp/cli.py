@@ -62,6 +62,21 @@ def _run_config(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    """运行配置命令或启动服务。
+
+    Args:
+        argv: 命令行参数，默认读取进程参数。
+    Returns:
+        成功返回 0，配置失败返回 2。
+    """
+    try:
+        return _run(argv)
+    except (ConfigError, OSError) as exc:
+        print(f"配置错误: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(argv: Optional[Sequence[str]]) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments:
         from cad_mcp.server import main as run_server
@@ -77,11 +92,5 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         run_server()
         return 0
-    try:
-        args = _parser().parse_args(arguments)
-        if args.command == "config":
-            return _run_config(args)
-    except ConfigError as exc:
-        print(f"配置错误: {exc}", file=sys.stderr)
-        return 2
-    return 2
+    args = _parser().parse_args(arguments)
+    return _run_config(args) if args.command == "config" else 2

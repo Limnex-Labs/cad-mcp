@@ -11,17 +11,19 @@ import os
 
 import pytest
 
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip(
+        "set CAD_MCP_RUN_ACAD_INTEGRATION=1 to run the isolated AutoCAD smoke test",
+        allow_module_level=True,
+    )
+
+
 from cad_mcp.drawing.autocad import AcadBackend
 from cad_mcp.server import _AcadLockProxy
 
 
 pytestmark = pytest.mark.acad
 
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip(
-        "set CAD_MCP_RUN_ACAD_INTEGRATION=1 to run the isolated AutoCAD smoke test",
-        allow_module_level=True,
-    )
 
 
 def test_real_autocad_dwt_settings_roundtrip_without_save(tmp_path):

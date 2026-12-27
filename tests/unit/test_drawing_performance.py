@@ -106,6 +106,14 @@ def test_transform_preserves_identity_without_serializing_drawing(
     assert tuple(point) == pytest.approx((-2, 1, 0))
     assert strict.get_entity_metadata(handle) == {"entity_uid": "before"}
     write.assert_not_called()
+    for angle, expected in [(90, (14, -7, 0)), (-90, (-2, 1, 0))]:
+        rotate = server.RotateEntityInput(handle=handle, base_x=10, base_y=5, angle=angle)
+        assert json.loads(server.cad_rotate_entity(rotate))["ok"]
+        point = entity.dxf.start if kind == "line" else entity.dxf.center
+        assert tuple(point) == pytest.approx(expected, abs=1e-8)
+        assert strict._get_entity(handle) is entity
+        assert strict.get_entity_metadata(handle) == {"entity_uid": "before"}
+        write.assert_not_called()
 
 
 def test_transform_failure_restores_geometry_and_xdata(

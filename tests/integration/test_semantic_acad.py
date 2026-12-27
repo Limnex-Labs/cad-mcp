@@ -17,6 +17,10 @@ from uuid import uuid4
 
 import pytest
 
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("AutoCAD integration disabled", allow_module_level=True)
+
+
 from cad_mcp import server
 from cad_mcp.core.semantics import drawing_entities, _transaction_state
 from cad_mcp.drawing.autocad import AcadBackend

@@ -445,3 +445,62 @@ def test_chamfer_refresh_delegates_to_shared_com_recovery(monkeypatch):
     monkeypatch.setattr(chamfer, "_refresh_com_dispatch", rebuild)
     assert chamfer.fresh_com(source) is refreshed
     assert calls == [source]
+
+
+@pytest.mark.parametrize("failure", ["preflight", "partial", "lost", "marker"])
+def test_aud026_lazy_verified_undo(tmp_path, monkeypatch, failure):
+    from cad_mcp.core import semantics
+
+    events = []
+    markers = {}
+    state = ["earlier"]
+
+    class Document:
+        def StartUndoMark(self):
+            events.append("start")
+
+        def EndUndoMark(self):
+            events.append("end")
+
+        def Change(self):
+            state.append("current")
+            raise ValueError("partial")
+
+        def SendCommand(self, command):
+            events.append(command)
+            markers.clear()
+            if failure != "lost":
+                state.pop()
+
+    def add(name):
+        if failure == "marker":
+            raise RuntimeError("marker")
+        markers[name] = SimpleNamespace(Delete=lambda: markers.pop(name))
+        return markers[name]
+
+    document = Document()
+    document.Dictionaries = SimpleNamespace(Add=add, Item=markers.get)
+    backend = AcadBackend(tmp_path)
+    backend.doc = _ComRetryProxy(document)
+    backend._wait_operation_ready = lambda *args: None
+    backend._acquire_autocad_lock = backend._release_autocad_lock = lambda: None
+    monkeypatch.setattr(semantics, "_transaction_state", lambda *args: tuple(state))
+
+    def mutate():
+        if failure == "preflight":
+            raise ValueError("preflight")
+        backend.doc.Change()
+
+    backend.draw_line = mutate
+    with pytest.raises((RuntimeError, ValueError)) as exc:
+        _AcadLockProxy(backend).draw_line()
+    if failure == "preflight":
+        assert events == []
+    elif failure == "marker":
+        assert "_.U " not in events and state == ["earlier"]
+    else:
+        assert events == ["start", "end", "_.U "]
+        if failure == "partial":
+            assert state == ["earlier"] and exc.value.rollback_status == "succeeded"
+        else:
+            assert backend._semantic_write_blocked

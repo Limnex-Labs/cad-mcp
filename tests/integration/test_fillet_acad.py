@@ -4,6 +4,10 @@ import json
 import os
 
 import pytest
+
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
+
 import win32com.client
 
 from cad_mcp import server
@@ -11,8 +15,6 @@ from cad_mcp.drawing.autocad import AcadBackend
 
 
 pytestmark = pytest.mark.acad
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
 
 
 def test_native_fillet_roundtrips(tmp_path, monkeypatch):

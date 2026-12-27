@@ -12,7 +12,6 @@ import hashlib
 import math
 import os
 from pathlib import Path
-import shutil
 import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import uuid
@@ -20,6 +19,7 @@ import uuid
 import pythoncom
 import win32com.client
 
+from cad_mcp.engineering.templates import _Publication
 from cad_mcp.dwt.contracts import DraftingProfileV2, sha256_file
 from cad_mcp.dwt.engine import (
     attach_confirmation,
@@ -28,6 +28,7 @@ from cad_mcp.dwt.engine import (
     verify_confirmation,
 )
 from cad_mcp.core.runtime import (
+    CadMcpError,
     ConflictError,
     UnsupportedOperationError,
 )
@@ -338,13 +339,17 @@ class AcadDwtMixin:
             name = str(layout.Name)
             payload, missing = self._plot_payload(layout)
             unverified.extend(f"layouts.{name}.{item.split('.', 1)[-1]}" for item in missing)
+            builtin = False
             viewport_count = 0
             entity_count = 0
             try:
                 block = layout.Block
                 entity_count = int(block.Count)
                 for entity_index in range(block.Count):
-                    if str(block.Item(entity_index).EntityName) == "AcDbViewport":
+                    entity = block.Item(entity_index)
+                    if str(entity.EntityName) == "AcDbViewport":
+                        number = _safe_get(entity, "Number", None)
+                        builtin |= type(number) is int and number == 1
                         viewport_count += 1
             except Exception:
                 unverified.append(f"layouts.{name}.viewport_count")
@@ -356,7 +361,7 @@ class AcadDwtMixin:
                 "page_setup": None,
                 "viewport_count": viewport_count,
                 "user_content_count": (
-                    entity_count - viewport_count + max(0, viewport_count - 1)
+                    entity_count - int(builtin)
                     if viewport_count is not None else None
                 ),
             }
@@ -511,8 +516,8 @@ class AcadDwtMixin:
     ) -> Dict[str, Any]:
         self._check_doc()
         results = []
+        rows = list(self.list_layouts_detailed()["layouts"])
         for requested in names:
-            rows = self.list_layouts_detailed()["layouts"]
             paper_layouts = [row for row in rows if not row["is_model"]]
             item = next(
                 (row for row in rows if row["layout_name"].casefold() == requested.casefold()),
@@ -525,11 +530,14 @@ class AcadDwtMixin:
                 reason = "布局不存在"
             elif len(paper_layouts) <= 1:
                 reason = "不能删除最后一个图纸空间布局"
-            elif require_empty and int(item.get("user_content_count") or 0) > 0:
+            elif require_empty and item.get("user_content_count") is None:
+                reason = "布局内容未知"
+            elif require_empty and item["user_content_count"] > 0:
                 reason = "布局含用户视口或内容"
             if reason:
                 results.append({"name": requested, "status": "skipped", "reason": reason})
                 continue
+            rows.remove(item)
             if dry_run:
                 results.append({"name": requested, "status": "would_delete"})
             else:
@@ -585,6 +593,8 @@ class AcadDwtMixin:
         dry_run: bool = True,
     ) -> Dict[str, Any]:
         self._check_doc()
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("图层列表包含重复名称")
         if require_empty and allow_nonempty:
             raise ValueError("require_empty=true 时不能同时 allow_nonempty=true")
         details = {
@@ -599,6 +609,8 @@ class AcadDwtMixin:
                 reason = "保护图层"
             elif item is None:
                 reason = "图层不存在"
+            elif item.get("is_current") is None or item.get("entity_count") is None:
+                reason = "当前图层或引用数量未核实"
             elif item.get("is_current"):
                 reason = "当前图层"
             elif int(item.get("entity_count") or 0) > 0 and not allow_nonempty:
@@ -1464,8 +1476,7 @@ class AcadDwtMixin:
         missing = [name for name in block_names if not self._block_exists(name)]
         if missing:
             raise ValueError("当前图纸缺少块定义: " + ", ".join(missing))
-        if target.exists() and not replace:
-            raise FileExistsError(f"目标块库已存在，replace=false，未覆盖: {target}")
+        publication = _Publication(target, replace)
         preview = {
             "mode": "acad",
             "dry_run": dry_run,
@@ -1480,10 +1491,8 @@ class AcadDwtMixin:
         temporary = target.with_name(f".{target.stem}.{uuid.uuid4().hex}.tmp.dwg")
         selection = None
         references = []
-        backup_path = None
-        target_existed = target.exists()
-        old_hash = sha256_file(target) if target_existed else None
-        target_replaced = False
+        old_hash = publication.before[2] if publication.before else None
+        primary = None
         try:
             for index, name in enumerate(block_names):
                 reference = self.msp.InsertBlock(
@@ -1497,12 +1506,8 @@ class AcadDwtMixin:
             if not temporary.is_file() or temporary.stat().st_size == 0:
                 raise RuntimeError("AutoCAD WBlock 未生成可读的 DWG 块库")
             output_hash = sha256_file(temporary)
-            if target.exists():
-                backup_path = target.with_name(f"{target.name}.bak-{old_hash[:12]}")
-                if not backup_path.exists():
-                    shutil.copy2(target, backup_path)
-            os.replace(temporary, target)
-            target_replaced = True
+            publication.publish(temporary)
+            backup_path = publication.backup
             verified_hash = sha256_file(target)
             if verified_hash != output_hash:
                 raise RuntimeError("块库落盘后 SHA-256 复核失败")
@@ -1516,26 +1521,34 @@ class AcadDwtMixin:
                 "current_drawing_saved": False,
                 "verified": True,
             }
-        except Exception:
-            if temporary.exists():
-                temporary.unlink()
-            if target_replaced:
-                if backup_path is not None and backup_path.is_file():
-                    shutil.copy2(backup_path, target)
-                elif not target_existed and target.exists():
-                    target.unlink()
+        except Exception as exc:
+            primary = exc
+            try:
+                publication.restore(exc)
+            except Exception as recovery:
+                primary = recovery
+                raise
             raise
         finally:
-            if selection is not None:
-                try:
-                    selection.Delete()
-                except Exception:
-                    pass
-            for reference in references:
-                try:
-                    reference.Delete()
-                except Exception:
-                    pass
+            failures = []
+            for item in [selection, *references]:
+                if item is not None:
+                    try:
+                        item.Delete()
+                    except Exception as cleanup:
+                        failures.append(str(cleanup))
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as cleanup:
+                failures.append(str(cleanup))
+            if failures:
+                published = publication.published is not None
+                raise CadMcpError(
+                    f"块库清理未确认: {failures}；发布结果: {primary or '已发布'}",
+                    code="EXECUTION_UNKNOWN", hint="核实块库及图纸，禁止重复导出",
+                    details={"file_published": published, "write_result_unknown": True,
+                             "target_path": str(target), "cleanup_errors": failures},
+                ) from primary
 
     @staticmethod
     def _fixed(value: float, precision: int, suppress_trailing_zeros: bool) -> str:

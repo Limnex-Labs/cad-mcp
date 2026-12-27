@@ -56,6 +56,10 @@ def serve(server) -> None:
 
 
 def main() -> None:
+    from cad_mcp.config import load_settings
+    from cad_mcp.core.runtime import setup_logging
+
+    setup_logging(log_dir=load_settings().log_dir, role="worker")
     from cad_mcp import server
 
     serve(server)

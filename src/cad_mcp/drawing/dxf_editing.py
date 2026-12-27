@@ -2,7 +2,7 @@
 
 import math
 from ezdxf import bbox
-from ezdxf.math import offset_vertices_2d
+from ezdxf.math import Matrix44, offset_vertices_2d
 from typing import Any, Dict, List, Optional
 from cad_mcp.core.geometry import validate_bulk_creation
 from cad_mcp.core.runtime import CadMcpError
@@ -131,6 +131,36 @@ class DxfEditingMixin:
             return None
         return self._handle_str(new_e.dxf.handle)
 
+    @staticmethod
+    def _around(x: float, y: float, transform: Matrix44) -> Matrix44:
+        # ezdxf 按行向量从左向右应用变换。
+        return Matrix44.translate(-x, -y, 0) * transform * Matrix44.translate(x, y, 0)
+
+    def _batch(self, handles: list[str], transforms: list[Matrix44]) -> list[Any]:
+        sources = [self._require_entity(h) for h in handles]
+        prepared = []
+        for source in sources:
+            for matrix in transforms:
+                clone = source.copy()
+                clone.transform(matrix)
+                prepared.append(clone)
+        before = len(self.msp)
+        try:
+            for clone in prepared:
+                self.msp.add_entity(clone)
+            if not prepared or len(self.msp) != before + len(prepared):
+                raise RuntimeError("批量复制新增数量不符")
+        except Exception as error:
+            for clone in reversed(prepared):
+                try:
+                    if clone.is_alive and clone.dxf.owner == self.msp.layout_key:
+                        self.msp.delete_entity(clone)
+                except Exception as cleanup:
+                    error.rollback_status = "failed_or_unverified"
+                    error.add_note(f"本批副本撤销失败: {cleanup}")
+            raise
+        return prepared
+
     def array_rect(self, handles: List[str], rows: int, cols: int,
                    row_spacing: float, col_spacing: float) -> str:
         """矩形阵列：把指定图元按 rows 行 × cols 列复制，原件保留在第 0 行第 0 列。
@@ -148,18 +178,10 @@ class DxfEditingMixin:
             raise ValueError("多行时行距不能为 0")
         if col_spacing == 0 and cols > 1:
             raise ValueError("多列时列距不能为 0")
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for r in range(rows):
-                for c in range(cols):
-                    if r == 0 and c == 0:
-                        continue            # 原件位置，不重复复制
-                    h2 = self._copy_and_translate(e, c * col_spacing, r * row_spacing)
-                    if h2 is not None:
-                        created.append(h2)
-        if not created:
-            raise ValueError("没有找到可阵列的图元")
+        created = self._batch(handles, [
+            Matrix44.translate(c * col_spacing, r * row_spacing, 0)
+            for r in range(rows) for c in range(cols) if r or c
+        ])
         return (f"已阵列 {len(handles)} 个图元为 {rows} 行 × {cols} 列"
                 f"（行距 {row_spacing}，列距 {col_spacing}），新增 {len(created)} 个副本")
 
@@ -174,33 +196,10 @@ class DxfEditingMixin:
         if count < 2:
             raise ValueError("环形阵列数量至少 2 个")
         validate_bulk_creation(len(handles), count - 1, "环形阵列")
-        if count == 2 and total_angle >= 360:
-            total_angle = 180                # 2 个整圈会重合，按半圈处理更合理
-        full = total_angle >= 359.999
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for i in range(1, count):
-                ang = i * (total_angle / count if full else total_angle / (count - 1))
-                rad = math.radians(ang)
-                try:
-                    new_e = e.copy()
-                    new_e.dxf.layer = e.dxf.layer
-                    self.msp.add_entity(new_e)
-                except Exception:
-                    continue
-                from ezdxf.math import Matrix44
-                m = (Matrix44.translate(cx, cy, 0) *
-                     Matrix44.z_rotate(rad) *
-                     Matrix44.translate(-cx, -cy, 0))
-                try:
-                    new_e.transform(m)
-                except NotImplementedError:
-                    self.msp.delete_entity(new_e)
-                    continue
-                created.append(self._handle_str(new_e.dxf.handle))
-        if not created:
-            raise ValueError("没有找到可阵列的图元")
+        step = total_angle / (count if total_angle == 360 else count - 1)
+        created = self._batch(handles, [
+            self._around(cx, cy, Matrix44.z_rotate(math.radians(i * step))) for i in range(1, count)
+        ])
         return (f"已环形阵列 {len(handles)} 个图元绕 ({cx}, {cy}) 均布 {count} 个"
                 f"（总角 {total_angle}°），新增 {len(created)} 个副本")
 
@@ -215,15 +214,9 @@ class DxfEditingMixin:
         validate_bulk_creation(len(handles), copies, "线性复制")
         if dx == 0 and dy == 0:
             raise ValueError("位移 (dx, dy) 不能同时为 0")
-        created = []
-        sources = [self._require_entity(h) for h in handles]
-        for e in sources:
-            for i in range(1, copies + 1):
-                h2 = self._copy_and_translate(e, dx * i, dy * i)
-                if h2 is not None:
-                    created.append(h2)
-        if not created:
-            raise ValueError("没有找到可复制的图元")
+        created = self._batch(handles, [
+            Matrix44.translate(dx * i, dy * i, 0) for i in range(1, copies + 1)
+        ])
         return (f"已线性复制 {len(handles)} 个图元 × {copies} 份"
                 f"（位移 {dx},{dy}），新增 {len(created)} 个副本")
 
@@ -310,11 +303,7 @@ class DxfEditingMixin:
         """旋转图元：绕基点 (base_x, base_y) 逆时针旋转 angle 度。"""
         self._check_doc()
         e = self._require_entity(handle)
-        from ezdxf.math import Matrix44
-        # 平移到原点 → 绕 Z 旋转 → 平移回：Matrix44 列向量约定，m1*m2 表示先应用 m2
-        m = (Matrix44.translate(base_x, base_y, 0) *
-             Matrix44.z_rotate(math.radians(angle)) *
-             Matrix44.translate(-base_x, -base_y, 0))
+        m = self._around(base_x, base_y, Matrix44.z_rotate(math.radians(angle)))
         try:
             e.transform(m)
         except NotImplementedError:
@@ -338,9 +327,9 @@ class DxfEditingMixin:
             0, 0, 1, 0,
             0, 0, 0, 1,
         ])
-        m = Matrix44.translate(x1, y1, 0) * ref * Matrix44.translate(-x1, -y1, 0)
+        m = self._around(x1, y1, ref)
         try:
-            e.transform(m)
+            self._batch([handle], [m])
         except NotImplementedError:
             raise ValueError(f"图元类型 {e.dxftype()} 暂不支持镜像")
         return f"已镜像图元 {handle}（镜像线 {x1},{y1} - {x2},{y2}）"

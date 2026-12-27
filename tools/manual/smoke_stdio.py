@@ -7,6 +7,9 @@ MCP stdio 协议级测试：模拟 Claude Code 启动服务器并列出工具。
 import argparse
 import json
 import os
+import queue
+import threading
+import time
 import shutil
 import subprocess
 import sys
@@ -25,6 +28,42 @@ def _command(use_installed: bool) -> list[str]:
     return [installed]
 
 
+TIMEOUT = 20
+
+
+def _read_lines(stream, inbox):
+    try:
+        for line in stream:
+            inbox.put(line)
+    finally:
+        inbox.put(None)
+
+
+def _drain(stream):
+    while stream.read(8192):
+        pass
+
+
+def _result(inbox, deadline, request_id):
+    while True:
+        try:
+            line = inbox.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty as exc:
+            raise TimeoutError(f"请求 {request_id} 等待超时") from exc
+        if time.monotonic() >= deadline or not line:
+            raise RuntimeError(f"请求 {request_id} 未收到响应")
+        response = json.loads(line)
+        if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+            raise ValueError(f"无效响应: {response}")
+        if "id" not in response and isinstance(response.get("method"), str):
+            continue
+        if type(response.get("id")) is not int or response["id"] != request_id:
+            raise ValueError(f"请求号不匹配: {response}")
+        if "error" in response or not isinstance(response.get("result"), dict):
+            raise RuntimeError(f"请求 {request_id} 失败: {response}")
+        return response["result"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -36,7 +75,7 @@ def main():
     test_dir = PLUGIN_ROOT / ".cache" / "manual" / "stdio"
     env = os.environ.copy()
     env.update(
-        CAD_MODE="dxf",
+        CAD_MODE="dxf", CAD_MCP_TOOLSET="all", CAD_CONFIG_FILE=str(test_dir / "absent.json"),
         CAD_DRAWINGS_DIR=str(test_dir / "drawings"),
         CAD_LOG_DIR=str(test_dir / "logs"),
     )
@@ -45,7 +84,13 @@ def main():
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, cwd=str(PLUGIN_ROOT), env=env,
     )
+    deadline = time.monotonic() + TIMEOUT
+    inbox = queue.Queue()
+    readers = [threading.Thread(target=_read_lines, args=(p.stdout, inbox), daemon=True),
+               threading.Thread(target=_drain, args=(p.stderr,), daemon=True)]
     try:
+        for reader in readers:
+            reader.start()
         # 1. initialize
         req = json.dumps({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -55,18 +100,20 @@ def main():
         })
         p.stdin.write((req + "\n").encode("utf-8"))
         p.stdin.flush()
-        line = p.stdout.readline().decode("utf-8")
-        resp = json.loads(line)
-        server_name = resp.get("result", {}).get("serverInfo", {}).get("name")
+        info = _result(inbox, deadline, 1).get("serverInfo")
+        if not isinstance(info, dict) or info.get("name") != "cad_mcp":
+            raise ValueError(f"无效服务器信息: {info}")
+        server_name = info["name"]
         print(f"[PASS] initialize 响应，服务器名: {server_name}")
 
         # 2. initialized 通知 + tools/list
         p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n").encode("utf-8"))
         p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n").encode("utf-8"))
         p.stdin.flush()
-        line = p.stdout.readline().decode("utf-8")
-        resp = json.loads(line)
-        tools = resp.get("result", {}).get("tools", [])
+        tools = _result(inbox, deadline, 2).get("tools")
+        if not isinstance(tools, list) or not all(isinstance(t, dict) and
+                isinstance(t.get("name"), str) and t["name"] for t in tools):
+            raise ValueError("无效工具列表")
         names = [t.get("name") for t in tools]
         print(f"[PASS] tools/list 返回 {len(tools)} 个工具")
         for n in names:
@@ -113,12 +160,35 @@ def main():
         if missing:
             print(f"[FAIL] 缺少工具: {missing}")
             sys.exit(1)
+        if len(names) != 116:
+            raise ValueError("全量工具数量不匹配")
         if len(names) != len(set(names)):
             print("[FAIL] 工具名存在重复注册")
             sys.exit(1)
         print(f"[PASS] {len(expected)} 个核心工具均存在，实际注册 {len(names)} 个且名称唯一")
     finally:
-        p.kill()
+        try:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(timeout=2)
+        finally:
+            for reader in readers:
+                if reader.ident is not None:
+                    reader.join(timeout=0.5)
+            p.stdout.close()
+            p.stderr.close()
+    if p.returncode:
+        raise RuntimeError(f"服务器退出码 {p.returncode}")
 
 
 if __name__ == "__main__":

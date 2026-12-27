@@ -250,3 +250,50 @@ def test_destructive_dry_run_skips_undo_group():
         "acquire", "ready", ("delete_layer", ("X",), True),
         ("commit", False), "release",
     ]
+
+
+def test_aud033_bound_previews(tmp_path, monkeypatch):
+    from cad_mcp.dwt import engine
+
+    monkeypatch.setattr(engine, "_PREVIEWS", {})
+    plan = build(DraftingProfileV2(**profile_payload()), exact_snapshot(tmp_path), tmp_path)
+    tokens = [engine.register_confirmation(dict(plan, plan_hash=str(i))) for i in range(129)]
+    assert list(engine._PREVIEWS) == tokens[1:]
+    engine.register_confirmation(dict(plan, plan_hash="128"))
+    assert list(engine._PREVIEWS) == tokens[1:]
+
+
+@pytest.mark.parametrize("case", ["unknown", "all", "layer", "ok", "create"])
+def test_aud034_035_088_conflicts(tmp_path, case):
+    snapshot = exact_snapshot(tmp_path)
+    snapshot["layouts"]["layouts"] = [
+        dict(layout_name=name, is_model=False, user_content_count=None if case == "unknown" else 0)
+        for name in ["A", "B"]
+    ]
+    settings = profile_payload()
+    settings["layouts"] = {"A": {"state": "absent"}}
+    if case in {"all", "create"}:
+        settings["layouts"]["B"] = {"state": "absent"}
+    if case == "create":
+        settings["layouts"]["C"] = {}
+    if case == "layer":
+        snapshot["layers"]["layers"] = [dict(name="left", is_current=None, entity_count=0)]
+        settings["layer_styles"] = {"left": {"state": "absent"}}
+    plan = build(DraftingProfileV2(**settings), snapshot, tmp_path)
+    assert bool(plan["conflicts"]) == (case not in {"ok", "create"})
+
+
+@pytest.mark.parametrize(
+    ("field", "item"),
+    [
+        ("layouts", {}),
+        ("layer_styles", {}),
+        ("text_styles", {"font_file": "a"}),
+        ("dimension_styles", dict(text_style="t", text_height=1, arrow_size=1)),
+        ("page_setups", dict(device="d", media_name="m", plot_style_sheet="s")),
+    ],
+)
+def test_aud089_duplicate_resource(field, item):
+    with pytest.raises(ValueError, match=field):
+        DraftingProfileV2(**profile_payload(), **{field: {"A": item, "a": item}})
+    DraftingProfileV2(**profile_payload(), layouts={"A": {}}, layer_styles={"A": {}})

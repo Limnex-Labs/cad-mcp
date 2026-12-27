@@ -59,6 +59,17 @@ class AcadMetadataMixin:
             "type": kind,
             "layer": str(getattr(entity, "Layer", "0")),
         }
+        if kind in {"AcDbLine", "AcDbPolyline", "AcDb2dPolyline", "AcDb3dPolyline", "AcDbSpline"}:
+            color = getattr(entity, "Color", 256)
+            if color != 256:
+                payload["color"] = int(color)
+            true_color = getattr(entity, "TrueColor", None)
+            if true_color is not None and int(true_color.ColorMethod) == 194:
+                payload["rgb"] = [int(true_color.Red), int(true_color.Green), int(true_color.Blue)]
+        if kind in ("AcDbPolyline", "AcDb2dPolyline"):
+            vertices = len(entity.Coordinates) // (2 if kind == "AcDbPolyline" else 3)
+            segments = vertices if entity.Closed else vertices - 1
+            payload["bulges"] = [float(entity.GetBulge(i)) for i in range(segments)]
         property_names = {
             "AcDbLine": ("StartPoint", "EndPoint"),
             "AcDbPolyline": ("Coordinates", "Closed", "ConstantWidth"),
@@ -93,58 +104,52 @@ class AcadMetadataMixin:
         return self._entity_state_hash(entity)
 
     @staticmethod
-    def _xdata_chunks(result: Any) -> List[str]:
+    def _xdata_chunks(result: Any, expected_app: str | None = None) -> List[str]:
         """规范化 AutoCAD GetXData 的多种“无数据”返回形式。
 
         不同 AutoCAD/pywin32 组合可能返回 None、(None, None)、空数组，
         或正常的 (type_codes, values)。没有本应用 XData 时统一返回空列表。
         """
-        if not isinstance(result, (tuple, list)) or len(result) != 2:
+        codes, values = result
+        if codes is None and values is None:
             return []
-        type_codes, values = result
-        if type_codes is None or values is None:
-            return []
-        try:
-            pairs = zip(type_codes, values)
-        except TypeError:
-            return []
-        chunks: List[str] = []
-        for code, value in pairs:
-            try:
-                is_text = int(code) == 1000
-            except (TypeError, ValueError):
+        if codes is None or values is None or len(codes) != len(values):
+            raise ValueError("XData 类型和值不匹配")
+        chunks = []
+        for index, (code, value) in enumerate(zip(codes, values)):
+            # 布局与语义对象共用解析器，应用名只允许出现在首项。
+            if index == 0 and int(code) == 1001 and isinstance(value, str) and value:
+                if expected_app is not None and value != expected_app:
+                    raise ValueError("XData 应用名不匹配")
                 continue
-            if is_text and value is not None:
-                chunks.append(str(value))
+            if int(code) != 1000 or not isinstance(value, str):
+                raise ValueError("XData 数据类型无效")
+            chunks.append(value)
+        if len(codes) and not chunks:
+            raise ValueError("XData 无内容")
         return chunks
+
+    def _read_metadata(self, entity: Any) -> dict[str, Any] | None:
+        try:
+            chunks = self._xdata_chunks(out_pair(entity, "GetXData", leading=(XDATA_APP_NAME,)), XDATA_APP_NAME)
+            return unpack_metadata(chunks) if chunks else None
+        except Exception:
+            raise ValueError(f"图元 {self._handle_str(entity.Handle)} 的 XData 读取失败或损坏") from None
 
     def get_entity_metadata(self, handle: str) -> Optional[Dict[str, Any]]:
         self._check_doc()
         entity = self._find(handle)
         if entity is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
-        try:
-            result = out_pair(entity,"GetXData",leading=(XDATA_APP_NAME,))
-        except Exception:
-            return None
-        chunks = self._xdata_chunks(result)
-        return unpack_metadata(chunks) if chunks else None
+        return self._read_metadata(entity)
 
     def list_managed_entities(self) -> List[ManagedEntityRecord]:
         self._check_doc()
         records: List[ManagedEntityRecord] = []
         for index in range(self.msp.Count):
             entity = self.msp.Item(index)
-            try:
-                result = out_pair(entity,"GetXData",leading=(XDATA_APP_NAME,))
-            except Exception:
-                continue
-            chunks = self._xdata_chunks(result)
-            if not chunks:
-                continue
-            try:
-                metadata = unpack_metadata(chunks)
-            except (ValueError, TypeError):
+            metadata = self._read_metadata(entity)
+            if metadata is None:
                 continue
             current_state_hash = self._entity_state_hash(entity)
             materialized_hash = metadata.get("materialized_hash")

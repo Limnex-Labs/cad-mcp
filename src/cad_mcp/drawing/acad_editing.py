@@ -144,6 +144,15 @@ class AcadEditingMixin:
         new_e.Move(_pt(0, 0, 0), _pt(dx, dy, 0))
         return self._handle_str(new_e.Handle)
 
+    def _batch_sources(self, handles: list[str]) -> list[Any]:
+        sources = []
+        for handle in handles:
+            entity = self._find(handle)
+            if entity is None:
+                raise ValueError(f"未找到模型空间图元: {handle}")
+            sources.append(entity)
+        return sources
+
     def array_rect(self, handles: List[str], rows: int, cols: int,
                    row_spacing: float, col_spacing: float) -> str:
         """矩形阵列：每个原件只调用一次 AutoCAD 原生 ArrayRectangular。"""
@@ -158,10 +167,7 @@ class AcadEditingMixin:
         if col_spacing == 0 and cols > 1:
             raise ValueError("多列时列距不能为 0")
         source_count = 0
-        for h in handles:
-            e = self._find(h)
-            if e is None:
-                continue
+        for e in self._batch_sources(handles):
             e.ArrayRectangular(rows, cols, 1, row_spacing, col_spacing, 1.0)
             source_count += 1
             self._yield_com()
@@ -183,10 +189,7 @@ class AcadEditingMixin:
         if count == 2 and total_angle >= 360:
             total_angle = 180
         source_count = 0
-        for h in handles:
-            e = self._find(h)
-            if e is None:
-                continue
+        for e in self._batch_sources(handles):
             e.ArrayPolar(count, math.radians(total_angle), _pt(cx, cy))
             source_count += 1
             self._yield_com()
@@ -205,10 +208,7 @@ class AcadEditingMixin:
         if dx == 0 and dy == 0:
             raise ValueError("位移 (dx, dy) 不能同时为 0")
         source_count = 0
-        for h in handles:
-            e = self._find(h)
-            if e is None:
-                continue
+        for e in self._batch_sources(handles):
             if dx == 0:
                 e.ArrayRectangular(copies + 1, 1, 1, dy, 1.0, 1.0)
             elif dy == 0:
@@ -272,7 +272,11 @@ class AcadEditingMixin:
         e = self._find(handle)
         if e is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
-        e.Mirror(_pt(x1, y1), _pt(x2, y2))
+        if (x1, y1) == (x2, y2):
+            raise ValueError("镜像线两端点重合")
+        clone = e.Mirror(_pt(x1, y1), _pt(x2, y2))
+        if clone is None or int(clone.Handle, 16) == int(e.Handle, 16) or self._find(self._handle_str(clone.Handle)) is None:
+            raise RuntimeError("无法核实镜像副本")
         return f"已镜像图元 {handle}（镜像线 {x1},{y1} - {x2},{y2}）"
 
     def query_entities(self, layer: Optional[str] = None,

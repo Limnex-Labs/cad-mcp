@@ -152,6 +152,61 @@ def render(server):
     }
 
 
+def _description(value: str) -> str:
+    lines = value.split("\n")
+    while lines and not lines[0].strip(" \t"):
+        lines.pop(0)
+    while lines and not lines[-1].strip(" \t"):
+        lines.pop()
+    if not lines:
+        return ""
+    # Python 3.13+ removes the docstring margin after the opening line.
+    body = lines[1:]
+    margin = os.path.commonprefix([line[:len(line) - len(line.lstrip(" \t"))]
+                                  for line in body if line.strip(" \t")])
+    return "\n".join([lines[0].lstrip(" \t"), *(line.removeprefix(margin) for line in body)])
+
+
+def _compare(left, right, key="$"):
+    if type(left) is not type(right):
+        return key
+    if isinstance(left, dict):
+        for field in sorted(left.keys() | right.keys()):
+            child = f"{key}.{field}"
+            if field not in left or field not in right:
+                return child
+            mismatch = _compare(left[field], right[field], child)
+            if mismatch:
+                return mismatch
+    elif isinstance(left, list):
+        if len(left) != len(right):
+            return f"{key}.length"
+        for index, (a, b) in enumerate(zip(left, right)):
+            mismatch = _compare(a, b, f"{key}[{index}]")
+            if mismatch:
+                return mismatch
+    elif left != right:
+        return key
+    return None
+
+
+def difference(path: Path, expected: str, actual: str) -> str | None:
+    if expected == actual:
+        return None
+    if path != ROOT / "docs/tool-schemas.json":
+        return "text"
+    try:
+        snapshots = [json.loads(text) for text in (expected, actual)]
+    except json.JSONDecodeError as exc:
+        return str(exc)
+    for snapshot in snapshots:
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("tools"), list):
+            for tool in snapshot["tools"]:
+                if isinstance(tool, dict) and isinstance(tool.get("description"), str):
+                    tool["description"] = _description(tool["description"])
+    return _compare(*snapshots)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="只检查生成文档是否与运行时一致")
@@ -169,8 +224,9 @@ def main():
         stale = []
         for path, text in outputs.items():
             if args.check:
-                if not path.exists() or path.read_text(encoding="utf-8") != text:
-                    stale.append(path.relative_to(ROOT).as_posix())
+                mismatch = difference(path, text, path.read_text(encoding="utf-8")) if path.exists() else "missing"
+                if mismatch:
+                    stale.append(f"{path.relative_to(ROOT).as_posix()} ({mismatch})")
             else:
                 path.write_bytes(text.encode("utf-8"))
         if stale:

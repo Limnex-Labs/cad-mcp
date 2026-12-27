@@ -1,6 +1,6 @@
 import json
 
-from cad_mcp.drawing.autocad import AcadBackend
+import pytest
 from cad_mcp.drawing.document import CadDocument
 from cad_mcp import server as server
 
@@ -20,6 +20,9 @@ def test_dxf_health_reports_runtime_and_capabilities(tmp_path):
 
 
 def test_acad_health_without_reconnect_does_not_connect(monkeypatch, tmp_path):
+    pytest.importorskip('pythoncom')
+    from cad_mcp.drawing.autocad import AcadBackend
+
     backend = AcadBackend(tmp_path)
 
     def unexpected_connect():
@@ -37,6 +40,9 @@ def test_acad_health_without_reconnect_does_not_connect(monkeypatch, tmp_path):
 
 
 def test_acad_health_reports_stale_connection_as_unavailable(tmp_path):
+    pytest.importorskip('pythoncom')
+    from cad_mcp.drawing.autocad import AcadBackend
+
     backend = AcadBackend(tmp_path)
 
     class BrokenDocuments:

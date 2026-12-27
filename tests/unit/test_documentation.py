@@ -7,6 +7,7 @@ import runpy
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
+import pytest
 from pydantic import ValidationError
 
 from cad_mcp import server
@@ -51,7 +52,8 @@ def test_generated_tool_docs_match_runtime():
     generator = runpy.run_path(str(ROOT / "tools/generate_tool_reference.py"))
     outputs = generator["render"](server)
     for path, expected in outputs.items():
-        assert path.read_text(encoding="utf-8") == expected, path
+        mismatch = generator["difference"](path, expected, path.read_text(encoding="utf-8"))
+        assert mismatch is None, (path, mismatch)
     snapshot = json.loads(outputs[ROOT / "docs/tool-schemas.json"])
     assert snapshot["tool_count"] == len(server._FULL_TOOL_REGISTRY)
     assert {t["name"] for t in snapshot["tools"]} == set(server._FULL_TOOL_REGISTRY)
@@ -143,3 +145,64 @@ def test_bundled_json_examples_match_current_models():
     for path, model in checks.items():
         model.model_validate_json(path.read_text(encoding="utf-8"))
     load_config_payload(json.loads((ROOT / "examples/config.example.json").read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "indent",
+        "body",
+        "relative",
+        "type",
+        "default",
+        "required",
+        "count",
+        "annotations",
+        "nested",
+        "extra",
+    ],
+)
+def test_aud098_contract_diff(change):
+    compare = runpy.run_path(str(ROOT / "tools/generate_tool_reference.py"))["difference"]
+    path = ROOT / "docs/tool-schemas.json"
+    original = {
+        "tool_count": 1,
+        "tools": [
+            {
+                "name": "test",
+                "description": "summary\n    body\n      text",
+                "inputSchema": {
+                    "type": "object",
+                    "default": False,
+                    "required": ["x"],
+                    "description": "nested",
+                },
+                "annotations": {"readOnlyHint": False},
+            }
+        ],
+    }
+    expected = json.dumps(original)
+    tool = original["tools"][0]
+    if change == "indent":
+        tool["description"] = "\nsummary\nbody\n  text\n\n"
+    elif change == "body":
+        tool["description"] = "summary\nb ody\n  text"
+    elif change == "relative":
+        tool["description"] = "summary\nbody\ntext"
+    elif change == "annotations":
+        tool["annotations"]["readOnlyHint"] = True
+    elif change == "count":
+        original["tool_count"] = 2
+    elif change == "extra":
+        original["tools"].append(tool)
+    elif change == "nested":
+        tool["inputSchema"]["description"] = "\nnested"
+    else:
+        tool["inputSchema"][change] = {"default": 0, "type": "array", "required": []}[change]
+    actual = json.dumps(original)
+    reason = compare(path, expected, actual)
+    if change == "indent":
+        assert reason is None
+        assert compare(ROOT / "docs/api-reference.md", expected, actual)
+    else:
+        assert reason and "tool" in reason

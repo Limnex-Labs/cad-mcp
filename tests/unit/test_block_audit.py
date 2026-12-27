@@ -303,3 +303,29 @@ def test_block_audit_invalid_bounds_remain_unverified(monkeypatch):
                for node in result["entity_tree"]["entities"])
     size = next(item for item in result["comparison"]["items"] if item["id"] == "size")
     assert size["status"] == "无法验证"
+
+
+def test_aud047_048_049_typed_check():
+    def check(actual, expected, op="equals", path="/x"):
+        return compare_check(
+            {"x": actual},
+            BlockCheck(
+                id="x",
+                path=path,
+                operator=op,
+                expected=expected,
+                tolerance=0 if op == "within" else None,
+            ),
+        )["status"]
+
+    for key in ("-1", "+1", "01", "2"):
+        assert check([0, 1], 1, path="/x/" + key) == "无法验证"
+    assert check([0, 1], 1, path="/x/1") == "通过"
+    assert check(True, True) == "通过"
+    for op in ("equals", "within"):
+        assert check(True, 1, op) != "通过" and check([True], [1], op) != "通过"
+    assert check(True, {"min": 0, "max": 1}, "range") != "通过"
+    assert check("ab", "ba", "unordered_equals") == "无法验证"
+    assert check(["a"], "a", "contains") == "无法验证"
+    assert check([1, 2, 2], [2, 1, 2], "unordered_equals") == "通过"
+    assert check([1, 2], [2, 1, 2], "unordered_equals") == "偏差"

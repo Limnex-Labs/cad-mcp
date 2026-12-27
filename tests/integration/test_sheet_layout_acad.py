@@ -11,14 +11,16 @@ from pathlib import Path
 
 import pytest
 
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("explicit opt-in required for real AutoCAD layout acceptance",allow_module_level=True)
+
+
 from cad_mcp.drawing.autocad import AcadBackend, _pt, _pt2
 from cad_mcp.server import _AcadLockProxy
 
 
 pytestmark = pytest.mark.acad
 
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip("explicit opt-in required for real AutoCAD layout acceptance",allow_module_level=True)
 
 
 def test_isolated_frame_paper_content_roundtrip_and_pdf(tmp_path):

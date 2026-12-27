@@ -354,7 +354,9 @@ class EnvironmentModel(StrictModel):
             yield system.id
             yield from (item.id for item in system.nodes)
             yield from (item.id for item in system.segments)
-        yield from (item.id for item in self.profiles)
+        for profile in self.profiles:
+            yield profile.id
+            yield from (series.id for series in profile.series)
         yield from (item.id for item in self.annotations)
         yield from (item.id for item in self.schedules)
         yield from (item.id for item in self.views)

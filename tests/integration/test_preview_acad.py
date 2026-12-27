@@ -5,13 +5,15 @@ from pathlib import Path
 
 import pytest
 
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("requires an authorized, already running AutoCAD", allow_module_level=True)
+
+
 from cad_mcp.drawing.autocad import AcadBackend
 from cad_mcp.server import _AcadLockProxy
 
 
 pytestmark = pytest.mark.acad
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip("requires an authorized, already running AutoCAD", allow_module_level=True)
 
 
 def documents(application):

@@ -174,6 +174,7 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
 
         self._check_doc()
         counts: Dict[str, int] = {}
+        complete = True
         for entity in self.doc.entitydb.values():
             if not getattr(entity, "is_alive", False):
                 continue
@@ -183,13 +184,19 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
                 key = str(entity.dxf.layer).casefold()
                 counts[key] = counts.get(key, 0) + 1
             except Exception:
-                continue
+                complete = False
 
         try:
-            current = str(self.doc.header["$CLAYER"])
+            current = self.doc.header["$CLAYER"]
+            if not isinstance(current, str) or current not in self.doc.layers:
+                current = None
         except Exception:
             current = None
         unverified: List[str] = []
+        if not complete:
+            unverified.append("layers.entity_count")
+        if current is None:
+            unverified.append("current_layer")
         layers: List[Dict[str, Any]] = []
         for layer in self.doc.layers:
             name = str(layer.dxf.name)
@@ -218,7 +225,7 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
                 "is_current": (
                     name.casefold() == current.casefold() if current is not None else None
                 ),
-                "entity_count": counts.get(name.casefold(), 0),
+                "entity_count": counts.get(name.casefold(), 0) if complete else None,
             })
         return {
             "mode": "dxf",
@@ -550,6 +557,30 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
             "points_count": len(vertices),
         }
 
+    @staticmethod
+    def _require_xy(entity: Any, *, preserve_width: bool = True) -> None:
+        dxf = entity.dxf
+        kind = entity.dxftype()
+        if tuple(dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1) or dxf.get("thickness", 0):
+            raise ValueError("仅支持 XY 平面的无厚度图元")
+        heights = []
+        if kind == "LINE":
+            heights = [dxf.start.z, dxf.end.z]
+        elif kind == "ARC":
+            heights = [dxf.center.z]
+        elif kind == "LWPOLYLINE":
+            heights = [dxf.elevation]
+            if preserve_width and (dxf.const_width or any(a or b for a, b in entity.get_points("se"))):
+                raise ValueError("无法无损保留多段线宽度")
+        elif kind == "POLYLINE":
+            heights = [dxf.elevation.z, *(v.dxf.location.z for v in entity.vertices)]
+            if dxf.default_start_width or dxf.default_end_width or any(
+                v.dxf.start_width or v.dxf.end_width for v in entity.vertices
+            ):
+                raise ValueError("无法无损保留多段线宽度")
+        if any(heights):
+            raise ValueError("仅支持零高程 XY 平面")
+
     def _polyline_part(self, entity) -> Tuple[List[Tuple[float, float, float]], bool]:
         """把可连接图元转换为统一的 (x, y, bulge) 顶点序列。"""
         kind = entity.dxftype()
@@ -592,6 +623,7 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
             entity = self._get_entity(handle)
             if entity is None:
                 raise ValueError(f"未找到句柄为 {handle} 的图元")
+            self._require_xy(entity)
             part, closed = self._polyline_part(entity)
             if closed:
                 if len(handles) != 1 or not close:
@@ -707,12 +739,14 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
         if kind not in ("LINE", "LWPOLYLINE"):
             raise ValueError(f"被修剪图元仅支持 LINE / LWPOLYLINE，当前为 {kind}")
 
+        self._require_xy(subj)
         # 1. 把切割图元展开为线段集合
         cuts = []
         for ch in cutting_handles:
             e = self._get_entity(ch)
             if e is None:
                 raise ValueError(f"未找到切割边界句柄 {ch}")
+            self._require_xy(e, preserve_width=False)
             if e.dxftype() == "LINE":
                 cuts.append((tuple(e.dxf.start)[:2], tuple(e.dxf.end)[:2]))
             elif e.dxftype() == "LWPOLYLINE":
@@ -1200,12 +1234,19 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
         sources = [self._require_entity(h) for h in handles]
         if not sources or len({e.dxf.handle for e in sources}) != len(sources):
             raise ValueError("创建图块需要非空且不重复的图元句柄")
+        expected = [self._entity_state_hash(e) for e in sources]
         copies = [e.copy() for e in sources]
         blk = self.doc.blocks.new(name=name, base_point=(base_x, base_y))
         for copy in copies:
             blk.add_entity(copy)
         for entity in sources:
             self.msp.delete_entity(entity)
+        ref = self.msp.add_blockref(name, (base_x, base_y))
+        if (ref.dxf.name != name or tuple(ref.dxf.insert) != (base_x, base_y, 0)
+                or tuple(blk.block.dxf.base_point) != tuple(ref.dxf.insert)
+                or (ref.dxf.xscale, ref.dxf.yscale, ref.dxf.zscale, ref.dxf.rotation) != (1, 1, 1, 0)
+                or [self._entity_state_hash(e) for e in blk] != expected):
+            raise RuntimeError("原位块参照或定义内容核验失败")
         moved = len(sources)
         return f"已创建图块 {name}（{moved} 个图元，基点 {base_x},{base_y}）"
 
@@ -1406,6 +1447,8 @@ class CadDocument(DxfSessionMixin, DxfEditingMixin, DxfMetadataMixin, DxfDwtMixi
         self._check_doc()
         ext = self._drawing_extent()
         if ext is None:
+            if len(self.msp):
+                raise ValueError("非空模型空间无法核实包围盒")
             return {"empty": True, "entity_count": 0}
         xmin, ymin, xmax, ymax = ext
         width, height = xmax - xmin, ymax - ymin

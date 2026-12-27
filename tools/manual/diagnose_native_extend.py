@@ -26,6 +26,11 @@ def equivalent_settings(left, right):
     return left.keys() == right.keys() and all(equivalent_setting(name, left[name], right[name]) for name in left)
 
 
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(str(message))
+
+
 def main():
     if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
         raise SystemExit("Requires explicit CAD_MCP_RUN_ACAD_INTEGRATION=1 and an already running AutoCAD.")
@@ -50,11 +55,11 @@ def main():
         return {name: document.GetVariable(name) for name in [*SETTINGS, "LOGFILEMODE", "LOGFILEPATH"]}
 
     def set_aux(document, name, value):
-        assert name in {"LOGFILEMODE", "LOGFILEPATH"}
+        require(name in {"LOGFILEMODE", "LOGFILEPATH"}, 'Diagnostic check failed: name in {"LOGFILEMODE", "LOGFILEPATH"}')
         payload = VARIANT(pythoncom.VT_I2, int(value)) if name == "LOGFILEMODE" else str(value)
         document.SetVariable(name, payload)
         actual = document.GetVariable(name)
-        assert equivalent_setting(name, actual, value), (name, value, actual)
+        require(equivalent_setting(name, actual, value), (name, value, actual))
 
     def restore(document, saved):
         # Stop and flush command logging before restoring its directory.
@@ -70,7 +75,7 @@ def main():
                     set_short_variable(document, name, int(value))
         if int(saved["LOGFILEMODE"]) != 0:
             set_aux(document, "LOGFILEMODE", int(saved["LOGFILEMODE"]))
-        assert equivalent_settings(values(document), saved)
+        require(equivalent_settings(values(document), saved), 'Diagnostic check failed: equivalent_settings(values(document), saved)')
 
     report = {"output": str(output), "native_dispatch_count": 0,
               "diagnostic_only_difference": "CMDECHO=1 plus read-only trace/logging",
@@ -88,6 +93,7 @@ def main():
     setup_undo = operation_undo = False
     dispatched = completed = unknown = False
     failed = False
+    owned = None
     raw._acquire_autocad_lock()
     try:
         application = raw._connect()  # Existing instance only; never starts CAD.
@@ -110,17 +116,21 @@ def main():
             candidate = collection.Item(index)
             if str(candidate.Name) not in prior_names:
                 candidates.append(candidate)
-        assert len(candidates) == 1, "Cannot uniquely identify the newly created diagnostic drawing"
+        require(len(candidates) == 1, "Cannot uniquely identify the newly created diagnostic drawing")
         candidate = candidates[0]
-        assert str(candidate.FullName) == "", "Diagnostic drawing unexpectedly has a saved path"
-        assert int(candidate.ModelSpace.Count) == 0, "Diagnostic drawing unexpectedly contains model entities"
-        raw._use_doc(candidate)
+        require(str(candidate.FullName) == "", "Diagnostic drawing unexpectedly has a saved path")
+        require(int(candidate.ModelSpace.Count) == 0, "Diagnostic drawing unexpectedly contains model entities")
+        require(raw._own_document and raw.doc is not None and raw.doc is raw._owned_doc
+                and str(raw.doc.Name) == str(candidate.Name) and not str(raw.doc.FullName)
+                and int(raw.doc.ModelSpace.Count) == 0, "Cannot confirm diagnostic drawing ownership")
+        # Preserve the exact Documents.Add binding for close_document().
+        owned = raw.doc
         raw.doc.Activate()
         report["temporary_document"] = str(raw.doc.Name)
         report["document_binding"] = "unique new Documents.Item; unsaved empty modelspace"
         temporary_values = values(raw.doc)
         setup_undo = raw._begin_undo()
-        assert setup_undo, "Cannot create setup undo group"
+        require(setup_undo, "Cannot create setup undo group")
         raw._send_command_and_wait('(command-s "_.UCS" "_Z" 31)\n')
         for name, value in {"OSMODE": 167, "TRIMEXTENDMODE": 1, "EDGEMODE": 1, "PROJMODE": 1}.items():
             set_short_variable(raw.doc, name, value)
@@ -128,7 +138,7 @@ def main():
         boundary = raw.msp.AddLine(_pt(20, -5), _pt(20, 5))
         raw._commit_undo(setup_undo)
         setup_undo = False
-        assert int(raw.msp.Count) == 2
+        require(int(raw.msp.Count) == 2, 'Diagnostic check failed: int(raw.msp.Count) == 2')
         report["before_target"], report["before_boundary"] = _snapshot(subject), _snapshot(boundary)
         report["zoom_to_test_entities"] = os.environ.get("CAD_MCP_DIAGNOSTIC_ZOOM") == "1"
         if report["zoom_to_test_entities"]:
@@ -144,7 +154,7 @@ def main():
         receipt, trace_path = output / "complete.txt", output / "selection-trace.txt"
         command = _command(report["before_target"]["handle"], [report["before_boundary"]["handle"]],
                            "end", False, receipt)
-        assert command.count('(setvar "CMDECHO" 0)') == 1
+        require(command.count('(setvar "CMDECHO" 0)') == 1, 'Diagnostic check failed: command.count(\'(setvar "CMDECHO" 0)\') == 1')
         command = command.replace('(setvar "CMDECHO" 0)', '(setvar "CMDECHO" 1)')
         # Keep every complete input expression short. The former 2198-character
         # inline diagnostic entered a continuation prompt before any trace ran.
@@ -167,7 +177,7 @@ def main():
             f'(setq ready_stream (open {_lisp_string(str(helper_ready))} "w")) '
             '(write-line "OK" ready_stream) (close ready_stream) (princ)))\n')
         native_call = '(command-s "_.EXTEND" ss "" (list e p) "")'
-        assert command.count(native_call) == 1
+        require(command.count(native_call) == 1, 'Diagnostic check failed: command.count(native_call) == 1')
         command = command.replace(native_call,
             f'({helper_name} "before" e ss p a z {_lisp_string(str(trace_path))}) ' + native_call +
             f' ({helper_name} "after" e ss p a z {_lisp_string(str(trace_path))})')
@@ -183,25 +193,25 @@ def main():
                 elif char == '(': depth += 1
                 elif char == ')':
                     depth -= 1
-                    assert depth >= 0
-            assert depth == 0 and not quoted
-            assert expression.endswith("\n")
+                    require(depth >= 0, 'Diagnostic check failed: depth >= 0')
+            require(depth == 0 and not quoted, 'Diagnostic check failed: depth == 0 and not quoted')
+            require(expression.endswith("\n"), 'Diagnostic check failed: expression.endswith("\\n")')
         validate_expression(helper)
         validate_expression(command)
         report["input_lengths"] = {"helper": len(helper), "native_operation": len(command)}
         (output / "trace-helper.lsp").write_text(helper, encoding="utf-8")
         helper_file = output / "trace-helper.lsp"
         helper_loader = f'(load {_lisp_string(str(helper_file))})\n'
-        assert len(helper_loader) < 1800
+        require(len(helper_loader) < 1800, 'Diagnostic check failed: len(helper_loader) < 1800')
         raw._send_command_and_wait(helper_loader, completion_check=helper_ready.is_file)
         (output / "native-command.lsp").write_text(command, encoding="utf-8")
         save_report()
         operation_undo = raw._begin_undo()
-        assert operation_undo, "Cannot create native operation undo group"
+        require(operation_undo, "Cannot create native operation undo group")
         dispatched = True
         report["native_dispatch_count"] = 1
         native_loader = f'(load {_lisp_string(str(output / "native-command.lsp"))})\n'
-        assert len(native_loader) < 1800
+        require(len(native_loader) < 1800, 'Diagnostic check failed: len(native_loader) < 1800')
         raw._send_command_and_wait(native_loader, completion_check=receipt.is_file)
         completed = True
         report["receipt"] = receipt.read_text(encoding="ascii").strip()
@@ -213,15 +223,18 @@ def main():
         set_aux(raw.doc, "LOGFILEMODE", 0)
         report["command_log_exists"] = Path(report["command_log"]).is_file()
         report["selection_trace_exists"] = trace_path.is_file()
-        assert report["receipt"] == "OK", "Diagnostic native expression reported an error"
-        assert report["selection_trace_exists"] and report["command_log_exists"], "Missing diagnostic evidence"
+        require(report["receipt"] == "OK", "Diagnostic native expression reported an error")
+        require(report["selection_trace_exists"] and report["command_log_exists"], "Missing diagnostic evidence")
     except Exception as exc:
         failed = True
         unknown = dispatched and not completed
         report["error"] = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc()}
     finally:
         try:
-            if unknown:
+            if owned is None or raw.doc is not owned or raw._owned_doc is not owned or not raw._own_document:
+                report["ownership_unverified"] = True
+                failed = True
+            elif unknown:
                 report["temporary_drawing_left_open"] = True
             else:
                 if raw.doc is not None and raw._own_document:
@@ -230,15 +243,16 @@ def main():
                     if temporary_values is not None:
                         restore(raw.doc, temporary_values)
                     raw.close_document(save=False)
+                    require(raw.doc is None, "Temporary document closure not verified")
                     report["temporary_closed_without_save"] = True
                 if original is not None:
                     original.Activate()
                     restore(original, original_values)
-                    assert {name: original.GetVariable(name) for name in original_ucs} == original_ucs
+                    require({name: original.GetVariable(name) for name in original_ucs} == original_ucs, 'Diagnostic check failed: {name: original.GetVariable(name) for name in original_ucs} == original_ucs')
                     report["original_settings_and_ucs_restored"] = True
                 if application is not None:
                     report["after_documents"] = documents(application)
-                    assert report["after_documents"] == report["before_documents"]
+                    require(report["after_documents"] == report["before_documents"], 'Diagnostic check failed: report["after_documents"] == report["before_documents"]')
                     report["original_documents_unchanged"] = True
         except Exception as exc:
             failed = True

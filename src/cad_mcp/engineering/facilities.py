@@ -77,8 +77,26 @@ def validate_facility(facility: Facility, tolerance: float = 1.0) -> List[Valida
                 message=f"部件 {component.id} 的顶标高不高于底标高",
                 semantic_ids=[facility.id, component.id],
             ))
+        geometry = component.geometry
+        try:
+            for field in ("points", "section_points", "p1", "p2", "center", "insert", "label_point"):
+                if field not in geometry:
+                    continue
+                values = geometry[field] if field in ("points", "section_points") else [geometry[field]]
+                if not isinstance(values, (list, tuple)) or any(
+                        not isinstance(point, (list, tuple)) or len(point) != 2
+                        or any(type(v) not in (int, float) or not math.isfinite(v) for v in point)
+                        for point in values):
+                    raise ValueError(field)
+            points = _component_points(component)
+        except (TypeError, ValueError, OverflowError) as error:
+            issues.append(ValidationIssue(
+                severity="error", rule_id="FACILITY_INVALID_POINT",
+                message=f"部件 {component.id} 的平面坐标无效: {error}",
+                semantic_ids=[facility.id, component.id]))
+            continue
         if component.kind in {"partition_wall", "channel", "weir", "platform"}:
-            if len(_component_points(component)) < 2:
+            if len(points) < 2:
                 issues.append(ValidationIssue(
                     severity="error",
                     rule_id="FACILITY_COMPONENT_GEOMETRY_MISSING",
@@ -86,7 +104,7 @@ def validate_facility(facility: Facility, tolerance: float = 1.0) -> List[Valida
                     semantic_ids=[facility.id, component.id],
                 ))
         if component.kind == "equipment" and not (
-                component.geometry.get("block_name") or _component_points(component)):
+                component.geometry.get("block_name") or points):
             issues.append(ValidationIssue(
                 severity="error",
                 rule_id="FACILITY_EQUIPMENT_REPRESENTATION_MISSING",

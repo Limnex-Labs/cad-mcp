@@ -9,14 +9,16 @@ from pathlib import Path
 
 import pytest
 
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
+
+
 from cad_mcp import server
 from cad_mcp.core.semantics import _transaction_state
 from cad_mcp.drawing.autocad import AcadBackend
 from cad_mcp.drawing.fillet import _point_variant, _same_view, _view_state
 
 pytestmark = pytest.mark.acad
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
 
 
 def test_line_pair_extreme_view_restores_unsaved_drawing(tmp_path, monkeypatch):

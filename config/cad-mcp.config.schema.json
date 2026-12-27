@@ -6,11 +6,13 @@
   "properties": {
     "drawings_dir": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "log_dir": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "semantic_policy": {
       "enum": ["strict", "legacy"],

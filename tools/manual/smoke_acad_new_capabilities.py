@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
 """AutoCAD 原生模式的新制图环境小范围冒烟测试。"""
 import os
-import shutil
+import tempfile
 import sys
 from pathlib import Path
 
-if os.environ.get("CAD_RUN_ACAD_TESTS") != "1":
-    print("SKIP: 实机 AutoCAD 测试未启用；如需执行，请设置 CAD_RUN_ACAD_TESTS=1")
-    raise SystemExit(0)
-
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DIR = PLUGIN_ROOT / "src"
-TEST_DIR = PLUGIN_ROOT / ".cache" / "manual" / "acad-new"
-os.environ["CAD_LOG_DIR"] = str(TEST_DIR / "logs")
-shutil.rmtree(TEST_DIR, ignore_errors=True)
-TEST_DIR.mkdir(parents=True, exist_ok=True)
-sys.path.insert(0, str(SOURCE_DIR))
-
-from cad_mcp.drawing.autocad import AcadBackend  # noqa: E402
-from cad_mcp.server import _AcadLockProxy  # noqa: E402
 
 
 def main() -> None:
+    if os.environ.get("CAD_RUN_ACAD_TESTS") != "1":
+        print("SKIP: 实机 AutoCAD 测试未启用；如需执行，请设置 CAD_RUN_ACAD_TESTS=1")
+        raise SystemExit(0)
+
+    manual = PLUGIN_ROOT / ".cache" / "manual"
+    manual.mkdir(parents=True, exist_ok=True)
+    TEST_DIR = Path(tempfile.mkdtemp(prefix="acad-new-", dir=manual))
+    print(f"测试目录 {TEST_DIR}", flush=True)
+    os.environ.update(CAD_MODE="dxf", CAD_SEMANTIC_POLICY="legacy", CAD_MCP_TOOLSET="all",
+                      CAD_CONFIG_FILE=str(TEST_DIR / "absent.json"), CAD_LOG_DIR=str(TEST_DIR / "logs"),
+                      CAD_DRAWINGS_DIR=str(TEST_DIR))
+    sys.path.insert(0, str(SOURCE_DIR))
+
+    from cad_mcp.drawing.autocad import AcadBackend  # noqa: E402
+    from cad_mcp.server import _AcadLockProxy  # noqa: E402
+
     cad = _AcadLockProxy(AcadBackend(TEST_DIR))
     opened = False
     try:

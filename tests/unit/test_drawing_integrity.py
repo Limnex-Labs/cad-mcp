@@ -128,3 +128,102 @@ def test_units_and_live_entity_count(drawing: CadDocument) -> None:
     handle = drawing.draw_line(0, 0, 10, 0)["handle"]
     drawing.delete_entity(handle)
     assert drawing.list_drawings()[0]["entity_count"] == drawing.query_entities()["modelspace_count"] == 0
+
+
+@pytest.mark.parametrize("angle", [360, 359.999])
+def test_aud001_002_003_rotation_and_polar(drawing, angle):
+    import math
+
+    h = drawing.draw_line(11, 5, 10, 5)["handle"]
+    line = drawing._get_entity(h)
+    for degrees, start in [(90, (10, 6, 0)), (-90, (11, 5, 0))]:
+        drawing.rotate_entity(h, 10, 5, degrees)
+        assert tuple(line.dxf.start) == pytest.approx(start, abs=1e-8)
+        assert tuple(line.dxf.end) == pytest.approx((10, 5, 0), abs=1e-8)
+    for count in (3, 4):
+        drawing.array_polar([h], 10, 5, count, angle)
+        for i, copy in enumerate(list(drawing.msp)[1 - count :], 1):
+            a = math.radians(angle * i / (count if angle == 360 else count - 1))
+            assert tuple(copy.dxf.start) == pytest.approx(
+                (10 + math.cos(a), 5 + math.sin(a), 0), abs=1e-8
+            )
+        assert tuple(line.dxf.start) == pytest.approx((11, 5, 0), abs=1e-8)
+
+
+def test_aud004_offset_and_diagonal(drawing):
+    h = drawing.draw_line(11, 5, 12, 7)["handle"]
+    drawing.mirror_entity(h, 10, 0, 10, 1)
+    assert tuple(drawing.msp[-1].dxf.start) == pytest.approx((9, 5, 0), abs=1e-8)
+    drawing.mirror_entity(h, 11, 5, 12, 7)
+    assert tuple(drawing.msp[-1].dxf.start) == pytest.approx((11, 5, 0), abs=1e-8)
+    assert tuple(drawing.msp[-1].dxf.end) == pytest.approx((12, 7, 0), abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("copy_linear", (1, 0, 2)), ("array_rect", (3, 1, 1, 1)), ("array_polar", (1, 2, 3))],
+)
+def test_aud006_007_batches(drawing, monkeypatch, tmp_path, method, args):
+    from unittest.mock import Mock
+
+    handles = [drawing.draw_line(i, 0, i, 2)["handle"] for i in (1, 2)]
+    with monkeypatch.context() as scope:
+        scope.setattr(drawing.msp[1], "copy", Mock(side_effect=RuntimeError("copy")))
+        with pytest.raises(RuntimeError):
+            getattr(drawing, method)(handles, *args)
+        assert len(drawing.msp) == 2
+    getattr(drawing, method)(handles, *args)
+    assert len(drawing.msp) == 6
+    cad = AcadBackend(tmp_path)
+    cad._check_doc = lambda: None
+    entity = Mock()
+    cad._find = lambda h: entity if h == "1" else None
+    with pytest.raises(ValueError, match="999"):
+        getattr(cad, method)(["1", "999"], *args)
+    assert not entity.method_calls
+
+
+@pytest.mark.parametrize("second", ["010", "999"])
+def test_aud008_invalid_block_source(tmp_path, second):
+    from unittest.mock import Mock
+
+    cad = AcadBackend(tmp_path)
+    cad._check_doc = lambda: None
+    cad._block_exists = lambda name: False
+    cad.doc = Mock()
+    entity = Mock(Handle="A")
+    cad._find = lambda h: entity if int(h) == 10 else None
+    with pytest.raises(ValueError):
+        cad.make_block("A", ["10", second])
+    assert not cad.doc.method_calls and not entity.method_calls
+
+
+def test_aud010_054_055_lossy_edits(drawing):
+    a = drawing.msp.add_line((0, 0), (10, 0))
+    b = drawing.msp.add_line((5, -1, 2), (5, 1, 2))
+    c = drawing.msp.add_line((10, 0, 1), (10, 1, 1))
+    wide = drawing.msp.add_lwpolyline([(0, 0, 1, 2, 0), (10, 0, 0, 0, 0)], format="xyseb")
+    planar = drawing.msp.add_line((5, -1), (5, 1))
+    h = lambda e: drawing._handle_str(e.dxf.handle)
+    before = list(wide.get_points("xyseb"))
+    with pytest.raises(ValueError):
+        drawing.join_polyline([h(a), h(c)])
+    with pytest.raises(ValueError):
+        drawing.trim(h(a), [h(b)], 1, 0)
+    with pytest.raises(ValueError):
+        drawing.trim(h(wide), [h(planar)], 1, 0)
+    assert list(wide.get_points("xyseb")) == before
+    assert a.dxf.end == (10, 0, 0) and c.dxf.start == (10, 0, 1)
+    drawing.trim(h(a), [h(planar)], 1, 0)
+    assert a.dxf.end == (5, 0, 0)
+
+
+def test_aud095_unknown_extent(drawing, monkeypatch):
+    from types import SimpleNamespace
+    from cad_mcp.drawing import document
+
+    assert drawing.get_geometry_extents() == {"empty": True, "entity_count": 0}
+    drawing.draw_line(0, 0, 1, 1)
+    monkeypatch.setattr(document.bbox, "extents", lambda _: SimpleNamespace(has_data=False))
+    with pytest.raises(ValueError):
+        drawing.get_geometry_extents()

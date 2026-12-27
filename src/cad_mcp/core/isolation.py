@@ -31,7 +31,7 @@ _SHEET_LAYOUT_EXECUTION_TIMEOUTS = {
 class ToolProcessSupervisor:
     """One persistent serial worker, with deadlines enforced outside that worker."""
 
-    def __init__(self, *, mode="acad", tool_count=111, command=None,
+    def __init__(self, *, mode="acad", tool_count=111, command=None, semantic_policy="strict",
                  read_timeout=30.0, write_timeout=120.0, startup_timeout=15.0):
         self._command = command or [sys.executable, "-u", "-B", "-m", "cad_mcp.worker"]
         self._read_timeout = read_timeout
@@ -46,6 +46,8 @@ class ToolProcessSupervisor:
         self._write_unknown = False
         self._needs_bind = False
         self._closed = False
+        self._lifecycle = threading.RLock()
+        self._semantic_policy = semantic_policy
         self._responses = None
         self._readers = []
         self._stderr = deque(maxlen=20)
@@ -65,6 +67,7 @@ class ToolProcessSupervisor:
     def _accept_state(self, state):
         if (not isinstance(state, dict) or state.get("mode") not in {"acad", "dxf"}
                 or type(state.get("document_open")) is not bool
+                or type(state.get("write_result_unknown", False)) is not bool
                 or (state.get("file") is not None and not isinstance(state["file"], str))):
             raise ValueError("工作进程返回了无效状态")
         self._state = dict(state)
@@ -80,7 +83,7 @@ class ToolProcessSupervisor:
             "document_state": "unavailable" if unavailable else "closed",
             "is_quiescent": None, "file": state.get("file"),
             "last_known_document_open": state["document_open"],
-            "tool_count": self._tool_count,
+            "tool_count": self._tool_count, "semantic_policy": self._semantic_policy,
             "worker": self._worker_info(), **health_metadata(state["mode"]),
         })
 
@@ -98,6 +101,20 @@ class ToolProcessSupervisor:
             stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
             env=environment,
         )
+        with self._lifecycle:
+            responses = self._attach(process)
+            if self._closed:
+                self._stop()
+                raise RuntimeError("监控器已关闭")
+        try:
+            ready = responses.get(timeout=self._startup_timeout)
+        except queue.Empty as exc:
+            raise TimeoutError("工作进程启动超时") from exc
+        if ready.get("kind") != "ready":
+            raise RuntimeError("工作进程启动失败")
+        self._accept_state(ready["state"])
+
+    def _attach(self, process):
         self._process = process
         self._generation += 1
         responses = queue.Queue()
@@ -125,18 +142,22 @@ class ToolProcessSupervisor:
                          threading.Thread(target=read_stderr, daemon=True)]
         for reader in self._readers:
             reader.start()
-        try:
-            ready = responses.get(timeout=self._startup_timeout)
-        except queue.Empty as exc:
-            raise TimeoutError("工作进程启动超时") from exc
-        if ready.get("kind") != "ready":
-            raise RuntimeError("工作进程启动失败：" + "\n".join(stderr_lines))
-        self._accept_state(ready["state"])
+        return responses
 
     def _stop(self):
-        process = self._process
-        if process is None:
-            return
+        if not self._lifecycle.acquire(timeout=5):
+            self._cleanup_unverified = True
+            raise TimeoutError("工作进程清理超时")
+        try:
+            if self._process is not None:
+                self._retire(self._process)
+        finally:
+            self._lifecycle.release()
+
+    def _retire(self, process):
+        # 锁内交接唯一清理权，关闭与请求失败同时发生也不会重复回收。
+        self._process = None
+        self._cleanup_unverified = True
         # Only this owned Python worker is terminated; never the AutoCAD process.
         if process.poll() is None:
             process.kill()
@@ -145,6 +166,8 @@ class ToolProcessSupervisor:
             self._sender.join(timeout=0.5)
         for reader in self._readers:
             reader.join(timeout=0.5)
+        if any(t is not None and t.is_alive() for t in [self._sender, *self._readers]):
+            raise TimeoutError("工作进程通信线程未退出")
         for stream in (process.stdin, process.stdout, process.stderr):
             try:
                 stream.close()
@@ -158,7 +181,10 @@ class ToolProcessSupervisor:
 
     def close(self):
         self._closed = True
-        self._stop()
+        try:
+            self._stop()
+        except (OSError, subprocess.TimeoutExpired):
+            self._cleanup_unverified = True
 
     def _failed_worker(self, *, name, write, dispatched, reason):
         self._needs_bind = True
@@ -187,6 +213,8 @@ class ToolProcessSupervisor:
         )
 
     def _check_write_allowed(self, target, write):
+        if self._closed:
+            raise CadMcpError("工作进程监控器已关闭", code="WORKER_UNAVAILABLE", hint="重新启动 MCP")
         if self._cleanup_unverified:
             raise CadMcpError(
                 "上一个工作进程的清理尚未确认，已阻止新的执行请求",
@@ -206,10 +234,13 @@ class ToolProcessSupervisor:
 
     def call(self, name, arguments, *, target_name=None, write=False):
         target = target_name or name
+        if self._closed:
+            self._check_write_allowed(target, write)
+        payload = arguments.get("params", {})
+        if name == "cad_gateway_call":
+            payload = payload.get("arguments", {}).get("params", {})
+        requested = payload.get("filename") if target == "cad_open_drawing" else None
         if target == "cad_health":
-            payload = arguments.get("params", {})
-            if name == "cad_gateway_call":
-                payload = payload.get("arguments", {}).get("params", {})
             if not payload.get("reconnect", False) and (
                 self._busy.is_set() or self._process is None):
                 return self.diagnostics()
@@ -224,11 +255,18 @@ class ToolProcessSupervisor:
         try:
             # A queued caller must recheck after an earlier write became unknown.
             self._check_write_allowed(target, write)
+            recovering = self._needs_bind and target == "cad_open_drawing"
+            if recovering and (not isinstance(requested, str) or not Path(requested).is_absolute()):
+                raise CadMcpError("重新绑定需要完整绝对路径", code="PRECONDITION_FAILED", hint="核对文件路径")
+            request_id = uuid.uuid4().hex
+            try:
+                text = json.dumps({"request_id": request_id, "tool_name": name,
+                                   "arguments": arguments}, ensure_ascii=False, allow_nan=False) + "\n"
+                text.encode("utf-8")
+            except (UnicodeError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+                raise CadMcpError("请求无法编码", code="INVALID_ARGUMENT", hint="检查 JSON 参数") from exc
             if self._process is None:
                 self._start()
-            request_id = uuid.uuid4().hex
-            text = json.dumps({"request_id": request_id, "tool_name": name,
-                               "arguments": arguments}, ensure_ascii=False, allow_nan=False) + "\n"
             process, responses = self._process, self._responses
 
             def send():
@@ -239,9 +277,11 @@ class ToolProcessSupervisor:
                     responses.put({"kind": "send_error", "error": str(exc)})
 
             sender = threading.Thread(target=send, daemon=True)
-            self._sender = sender
-            sender.start()
-            dispatched = True
+            with self._lifecycle:
+                self._check_write_allowed(target, write)
+                self._sender = sender
+                sender.start()
+                dispatched = True
             deadline = time.monotonic() + execution_timeout
             try:
                 response = responses.get(timeout=max(0, deadline - time.monotonic()))
@@ -249,6 +289,11 @@ class ToolProcessSupervisor:
                 raise TimeoutError("工作进程超过外部执行时限") from exc
             if response.get("kind") != "result" or response.get("request_id") != request_id:
                 raise RuntimeError("工作进程退出或通信失效")
+            if self._closed:
+                raise RuntimeError("发送期间监控器已关闭")
+            sender.join(timeout=0.5)
+            if sender.is_alive():
+                raise RuntimeError("发送线程未退出")
             result = decode_tool_result(response["result"])
             self._accept_state(response["state"])
             if ((write and uncertain_tool_result(result))
@@ -257,6 +302,11 @@ class ToolProcessSupervisor:
             if target in {"cad_open_drawing", "cad_new_drawing"} and self._state["document_open"]:
                 try:
                     if json.loads(result).get("ok") is True:
+                        if recovering:
+                            actual = self._state.get("file")
+                            if not actual or not Path(actual).is_absolute() or Path(actual).resolve() != Path(requested).resolve():
+                                raise CadMcpError("重绑路径与请求不一致", code="PRECONDITION_FAILED",
+                                                  hint="核对文件路径后重新绑定")
                         self._needs_bind = False
                 except (ValueError, AttributeError):
                     pass
@@ -289,10 +339,10 @@ def _policy(name, arguments, full_registry):
     return target, not readonly and payload.get("dry_run") is not True
 
 
-def install_isolated_execution(mcp, full_registry, *, mode):
+def install_isolated_execution(mcp, full_registry, *, mode, semantic_policy="strict"):
     """Keep registered schemas and results; only replace the execution functions."""
     exposed = mcp._tool_manager.list_tools()
-    supervisor = ToolProcessSupervisor(mode=mode, tool_count=len(exposed))
+    supervisor = ToolProcessSupervisor(mode=mode, tool_count=len(exposed), semantic_policy=semantic_policy)
     for tool in exposed:
         def make_dispatch(name):
             async def dispatch(**kwargs):

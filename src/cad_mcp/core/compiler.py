@@ -63,10 +63,15 @@ def compile_environment_model(
 ) -> tuple[DrawingPlan, ValidationReport]:
     """先完整预检，再生成确定性操作；默认有错误时不产生可执行计划。"""
 
+    if view_ids is not None and not view_ids:
+        raise ValueError("view_ids 不能为空数组")
     report = validate_model(model)
-    if not report.ok and not allow_validation_errors:
+    if not report.ok and (not allow_validation_errors or any(issue.rule_id in {
+        "VIEW_ANNOTATION_OWNER", "VIEW_UNSUPPORTED_REFERENCE", "MODEL_DUPLICATE_SEMANTIC_ID",
+        "PROFILE_SERIES_REQUIRED", "FACILITY_INVALID_POINT"
+    } for issue in report.issues)):
         raise ModelValidationError(report)
-    selected = set(view_ids or [view.id for view in model.views])
+    selected = set(view_ids if view_ids is not None else [view.id for view in model.views])
     unknown = selected - {view.id for view in model.views}
     if unknown:
         raise ValueError(f"请求了不存在的视图: {', '.join(sorted(unknown))}")

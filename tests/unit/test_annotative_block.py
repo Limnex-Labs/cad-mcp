@@ -40,6 +40,12 @@ def test_dxf_false_keeps_existing_message_contract(tmp_path, monkeypatch) -> Non
     backend.new_drawing("scratch.dxf")
     entity = backend.msp.add_line((0, 0), (10, 0))
     monkeypatch.setattr(server, "_backend", backend)
+    from cad_mcp.core.semantics import SemanticObject, register_object
+
+    register_object(backend, SemanticObject(project_id="P", object_id="O", name="管段",
+                                             object_type="pipe", source="test"))
+    backend.set_entity_metadata(str(int(entity.dxf.handle, 16)),
+                                {"project_id":"P", "semantic_id":"O", "role":"pipe"})
 
     response = json.loads(server.cad_make_block(server.MakeBlockInput(
         name="PLAIN", handles=[str(int(entity.dxf.handle, 16))])))

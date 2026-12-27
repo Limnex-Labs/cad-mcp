@@ -14,10 +14,10 @@ class ScheduleFormatError(ValueError):
 def _get_path(value: Any, path: str) -> Any:
     current = value
     for part in path.split("."):
-        if hasattr(current, part):
-            current = getattr(current, part)
-        elif isinstance(current, dict):
+        if isinstance(current, dict):
             current = current.get(part)
+        elif part in getattr(type(current), "model_fields", {}):
+            current = getattr(current, part)
         else:
             return None
     return current
@@ -64,11 +64,21 @@ def _format_value(value: Any, format_spec: str | None) -> str:
     return format(value, format_spec)
 
 
+def _sort_key(value: Any) -> tuple[int, Any]:
+    if value is None:
+        return 3, ""
+    if type(value) in (float, int):
+        return 0, value
+    if isinstance(value, bool):
+        return 1, value
+    return 2, str(value)
+
+
 def schedule_rows(model: EnvironmentModel, schedule: ScheduleDefinition) -> List[List[str]]:
     items = [item for item in _iter_source(model, schedule.source_type)
              if _matches_filters(item, schedule.filters)]
     for key in reversed(schedule.sort_by):
-        items.sort(key=lambda item: (str(_get_path(item, key) or "")))
+        items.sort(key=lambda item: _sort_key(_get_path(item, key)))
     rows: List[List[str]] = []
     for row_index, item in enumerate(items):
         row: List[str] = []

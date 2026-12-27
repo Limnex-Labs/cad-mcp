@@ -198,3 +198,150 @@ def test_dxf_table_returns_every_created_handle(tmp_path) -> None:
     assert result["handles_count"] == len(result["handles"])
     assert result["handles_count"] == len(backend.msp) - before
     assert len(set(result["handles"])) == result["handles_count"]
+
+
+def test_aud036_038_empty_selection_and_key(tmp_path, monkeypatch):
+    import json
+    from cad_mcp import server
+    from cad_mcp.core.compiler import compile_environment_model
+    from cad_mcp.core.contracts import EnvironmentModel
+    from cad_mcp.core.registry import index_records, operation_key
+
+    model = EnvironmentModel(
+        project_id="P",
+        project_name="test",
+        views=[dict(id="V1", name="V", view_type="plan", scale_denominator=1)],
+    )
+    assert compile_environment_model(model, None)[0].view_ids == ["V1"]
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("empty")
+    monkeypatch.setattr(server, "_backend", cad)
+    execute_operation(cad, _operation(), project_id="P")
+    before = cad.list_managed_entities()
+    for dry in [True, False]:
+        request = server.ApplyEnvironmentDrawingInput(
+            model=model, view_ids=[], policy="replace_scope", dry_run=dry
+        )
+        assert not json.loads(server.cad_apply_environment_drawing(request))["ok"]
+        assert cad.list_managed_entities() == before
+    op = _operation().model_copy(update=dict(semantic_id="a|b", view_id="c", role="d"))
+    records = [
+        ManagedEntityRecord(
+            handle=str(i), semantic_id=a, view_id=b, role="d", project_id="P2", geometry_hash="old"
+        )
+        for i, (a, b) in enumerate([("a|b", "c"), ("a", "b|c")])
+    ]
+    assert index_records(records)[operation_key(op)] == records[:1]
+    assert reconcile_plan(_plan(op), records)["replace"][0]["handles"] == ["0"]
+
+
+@pytest.mark.parametrize("fault", ["decode", "transport", "bulge"])
+def test_aud050_051_052_native_read(tmp_path, fault):
+    from types import SimpleNamespace
+    from cad_mcp.drawing.autocad import AcadBackend
+
+    cad = AcadBackend(tmp_path)
+    cad._check_doc = lambda: None
+
+    def read(app):
+        if fault == "transport":
+            raise OSError("transport")
+        return ([1000], ["secret_invalid"])
+
+    entity = SimpleNamespace(
+        Handle="A",
+        EntityName="AcDbPolyline",
+        GetXData=read,
+        Coordinates=(0, 0, 1, 1),
+        Closed=False,
+        GetBulge=lambda i: 0,
+    )
+    items = [SimpleNamespace(GetXData=lambda app: (None, None)), entity]
+    cad.msp = SimpleNamespace(Count=2, Item=items.__getitem__)
+    if fault == "bulge":
+        before = cad._entity_state_hash(entity)
+        entity.GetBulge = lambda i: 0.5
+        assert cad._entity_state_hash(entity) != before
+        entity.GetBulge = lambda i: 1 / 0
+        with pytest.raises(Exception):
+            cad._entity_state_hash(entity)
+    else:
+        with pytest.raises(Exception) as error:
+            cad.list_managed_entities()
+        assert "secret_invalid" not in str(error.value) and "10" in str(error.value)
+
+
+def test_aud051_053_dxf_restore(tmp_path, monkeypatch):
+    from cad_mcp.core.registry import XDATA_APP_NAME
+    from cad_mcp.core import transactions
+
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("test")
+    line = cad.msp.add_line((0, 0), (1, 1))
+    assert cad.list_managed_entities() == []
+    line.set_xdata(XDATA_APP_NAME, [(1000, "secret_invalid")])
+    with pytest.raises(ValueError) as exc:
+        cad.apply_operation_plan(_plan(_operation()))
+    assert "secret_invalid" not in str(exc.value) and len(cad.msp) == 1
+    cad.msp[0].discard_xdata(XDATA_APP_NAME)
+    cad._environment_revision = "original"
+    name = cad.doc.filename
+    styles = (cad.active_layer, cad.active_textstyle, cad.active_dimstyle)
+
+    def fail(*args, **kwargs):
+        cad.draw_circle(2, 2, 1)
+        cad.active_textstyle = "broken"
+        raise RuntimeError("operation")
+
+    monkeypatch.setattr(transactions, "execute_operation", fail)
+    with pytest.raises(RuntimeError, match="operation"):
+        cad.apply_operation_plan(_plan(_operation()))
+    assert cad.doc.filename == name and cad._environment_revision == "original"
+    assert styles == (cad.active_layer, cad.active_textstyle, cad.active_dimstyle) and len(cad.msp) == 1
+
+
+def test_aud086_087_geometry_and_color(tmp_path):
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("spline")
+    spline = cad.msp.add_open_spline([(0, 0, 0), (1, 1, 0), (2, 1, 0), (3, 0, 0)])
+    initial = cad._entity_state_hash(spline)
+    cad.save()
+    cad.close_drawing()
+    cad.open_drawing("spline.dxf")
+    spline = cad.msp[0]
+    assert initial == cad._entity_state_hash(spline)
+    spline.control_points[0] = (1, 0, 0)
+    assert initial != cad._entity_state_hash(spline)
+    execute_operation(cad, _operation(), project_id="P2")
+    line = cad.msp[-1]
+    assert not cad.list_managed_entities()[0].manually_modified
+    line.dxf.color = 3
+    assert reconcile_plan(_plan(_operation()), cad.list_managed_entities())["conflict"]
+    line.dxf.color = 256
+    line.rgb = (20, 30, 40)
+    assert cad.list_managed_entities()[0].manually_modified
+
+
+def test_aud052_087_legacy_requires_review_and_native_color(tmp_path):
+    from types import SimpleNamespace
+    from cad_mcp.drawing.autocad import AcadBackend
+
+    native = AcadBackend(tmp_path)
+    entity = SimpleNamespace(EntityName="AcDbLine", Color=256, StartPoint=(0, 0, 0), EndPoint=(1, 0, 0))
+    initial = native._entity_state_hash(entity)
+    entity.Color = 1
+    assert native._entity_state_hash(entity) != initial
+    entity.Color = 256
+    entity.TrueColor = SimpleNamespace(ColorMethod=194, Red=1, Green=2, Blue=3)
+    assert native._entity_state_hash(entity) != initial
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("legacy")
+    execute_operation(cad, _operation(), project_id="P2")
+    record = cad.list_managed_entities()[0]
+    previous = record.metadata.copy()
+    del previous["state_hash_version"]
+    cad.set_entity_metadata(record.handle, previous)
+    for policy in ("update_managed", "replace_scope"):
+        result = reconcile_plan(_plan(_operation()), cad.list_managed_entities(), policy)
+        assert result["conflict"][0]["reason"] == "legacy_state_requires_review"
+    assert cad.get_entity_metadata(record.handle) == previous
