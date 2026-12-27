@@ -46,11 +46,13 @@
 
 Risk Level: High-Risk
 
+Retry Count: 1
+
 3 项高危边界均已获 Owner 正式裁决并纳入本轮规格。详见[Issue #1 裁决评论](https://github.com/Limnex-Labs/cad-mcp/issues/1#issuecomment-8108414894) 和 [PR #3 裁决评论](https://github.com/Limnex-Labs/cad-mcp/pull/3#issuecomment-8108415587)。Gate 3 仍须完整核验且严禁自动合并。
 
 1. **Normal**　不改工作流、CI/CD、Actions 权限、Rulesets、CODEOWNERS 或安全策略。本地脚本仅修正原有流程的退出状态与隔离。
 2. **High-Risk**　AUD-070 显式拒绝图纸或日志目录环境变量的空白覆盖并报错，避免落到当前工作目录。无认证、凭据、付费或公开外发接口变更。
-3. **High-Risk**　DXF 与 AutoCAD 均按 AUD-005 保留镜像源并为副本绑定语义身份，按 AUD-009 在普通建块移除源实体后原位保留一个带语义身份的模型空间块参照。两项改变实体数量契约，保持 MCP 签名不变，无数据库迁移或不可逆删除。
+3. **High-Risk**　DXF 与 AutoCAD 均按 AUD-005 保留镜像源并为副本绑定语义身份，按 AUD-009 在普通建块移除源实体后原位保留一个带语义身份的模型空间块参照。两项改变实体数量契约，保持 MCP 签名不变，无数据库迁移或不可逆删除。 依据[Issue #1 补充裁决](https://github.com/Limnex-Labs/cad-mcp/issues/1#issuecomment-8108798160) 和 [PR #3 补充裁决](https://github.com/Limnex-Labs/cad-mcp/pull/3#issuecomment-8108798763)，两项均兼容旧式省略绑定的调用。能从已登记的单源或全部源唯一确定归属时自动继承，为新副本或参照绑定独立身份。仅在归属无法唯一确定时写前拒绝并报错。
 4. **Normal**　仅限本仓库和已有依赖。没有新增高权限依赖、系统级脚本或跨仓库改动。
 5. **Normal**　纳入项收紧图纸归属、撤销和发布校验，不扩大权限。涉及原图或无法证明恢复时停止写入，若需扩大权限则另行裁决。
 

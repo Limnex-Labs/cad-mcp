@@ -97,18 +97,18 @@
 - **WHEN** 导入对应三个脚本，再分别启动两个并发实例
 - **THEN** 导入无目录删除，两次并发运行的目录互异且旧哨兵文件保留。
 
-### Requirement: AUD-091 制图能力冒烟
-系统 SHALL 验证全量服务注册而不受宿主预设影响。
+### Requirement: AUD-091 无 COM 时的健康测试门控
+系统 SHALL 在缺少 COM 依赖时仍收集并运行两项 DXF 健康测试，仅对依赖原生后端的测试执行门控。
 
-#### Scenario: 制图能力冒烟的验收
-- **WHEN** 宿主选择 layout 后运行新制图能力检查
+#### Scenario: 缺少 COM 依赖时运行健康测试
+- **WHEN** 在未安装 COM 依赖的环境中收集并运行 `tests/unit/test_health.py`
 - **THEN** 无 COM 时可收集执行两项 DXF 健康测试，原生项按依赖门控。
 
-### Requirement: AUD-092 可移植健康检查
-系统 SHALL 允许无 COM 环境单独验证 DXF 健康接口。
+### Requirement: AUD-092 在 layout 父环境下以显式 DXF 注册全量工具
+系统 SHALL 在新制图能力检查中显式选用 DXF 和全量工具集，不受父环境工具预设影响。
 
-#### Scenario: 可移植健康检查的验收
-- **WHEN** 在没有原生依赖的环境中收集健康测试
+#### Scenario: 父环境选择 layout 时检查全量工具注册
+- **WHEN** 父环境设置 `CAD_MCP_TOOLSET=layout` 后运行 `tools/manual/smoke_new_capabilities.py`，检查脚本在服务注册前使用的 `CAD_MODE=dxf` 和 `CAD_MCP_TOOLSET=all` 以及实际注册清单
 - **THEN** 父环境为 layout 时仍验证全量工具且无原生连接。
 
 ### Requirement: AUD-093 握手响应

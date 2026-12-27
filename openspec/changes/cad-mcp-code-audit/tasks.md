@@ -62,8 +62,8 @@
 - [ ] 4.10 AUD-055　`drawing/document.py`　不能完整保留宽度的输入在写前拒绝。回归验证带起止宽度的对象修剪失败且 xyseb 全量不变，零宽线照常处理。
 - [ ] 4.11 AUD-077　`tests/unit/test_drawing_performance.py`　在保留原点案例基础上增加非零基点和几何断言。回归验证LINE 与 CIRCLE 两类非零基点旋转均核对坐标、身份和无整图序列化。
 - [ ] 4.12 AUD-095　`drawing/document.py`　区分真实空图与范围不可核实。回归验证模拟一个不可求界实体时不返回空图零实体，真正空图保持原协议。
-- [ ] 4.13 AUD-005　`drawing/dxf_editing.py`、`drawing/acad_editing.py`、`core/semantics.py`　保留源并绑定唯一镜像副本。用 DXF 和模拟 COM 在两种策略下验证偏置轴坐标、源身份不变及副本身份独立，覆盖缺少绑定时零写入、回读失败回滚和恢复不明时阻写。
-- [ ] 4.14 AUD-009　`drawing/document.py`、`drawing/autocad.py`、`core/semantics.py`　普通建块以带身份的原位参照替换源。两端按场景检查非零基点、参照数量、变换后几何和身份，覆盖插入、删源和绑定失败，复验注释性建块不变。
+- [ ] 4.13 AUD-005　`drawing/dxf_editing.py`、`drawing/acad_editing.py`、`core/semantics.py`　保留源并绑定唯一镜像副本。按场景交叉覆盖直连和 WebCodex、两端及两种策略，核对显式绑定、已登记单源自动继承、独立身份和偏置轴坐标，验证归属无法确定时的错误码与零写入、回读失败回滚和恢复不明时阻写。
+- [ ] 4.14 AUD-009　`drawing/document.py`、`drawing/autocad.py`、`core/semantics.py`　普通建块以带身份的原位参照替换源。按场景在各组合验证显式绑定、单源与同归属多源自动继承、缺失或冲突时的错误码与零写入、非零基点几何和参照数量。模拟删源、插入及绑定失败，直接比对操作前后的块定义表、模型空间参照、源及元数据、语义对象表。仅残留孤立块定义而顶层实体和语义对象表未变时断言回滚失败、EXECUTION_UNKNOWN 并阻写。复验注释性建块不变。
 
 ## 5. 工程对象归属和增量同步
 
