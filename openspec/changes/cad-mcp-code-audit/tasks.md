@@ -62,6 +62,8 @@
 - [ ] 4.10 AUD-055　`drawing/document.py`　不能完整保留宽度的输入在写前拒绝。回归验证带起止宽度的对象修剪失败且 xyseb 全量不变，零宽线照常处理。
 - [ ] 4.11 AUD-077　`tests/unit/test_drawing_performance.py`　在保留原点案例基础上增加非零基点和几何断言。回归验证LINE 与 CIRCLE 两类非零基点旋转均核对坐标、身份和无整图序列化。
 - [ ] 4.12 AUD-095　`drawing/document.py`　区分真实空图与范围不可核实。回归验证模拟一个不可求界实体时不返回空图零实体，真正空图保持原协议。
+- [ ] 4.13 AUD-005　`drawing/dxf_editing.py`、`drawing/acad_editing.py`、`core/semantics.py`　保留源并绑定唯一镜像副本。用 DXF 和模拟 COM 在两种策略下验证偏置轴坐标、源身份不变及副本身份独立，覆盖缺少绑定时零写入、回读失败回滚和恢复不明时阻写。
+- [ ] 4.14 AUD-009　`drawing/document.py`、`drawing/autocad.py`、`core/semantics.py`　普通建块以带身份的原位参照替换源。两端按场景检查非零基点、参照数量、变换后几何和身份，覆盖插入、删源和绑定失败，复验注释性建块不变。
 
 ## 5. 工程对象归属和增量同步
 
@@ -117,6 +119,7 @@
 - [ ] 8.5 AUD-069　`config.py`、`cli.py`　边界包装 I/O 失败，清理异常保留主错误。回归验证模拟 stat、写入、替换失败分别退出 2 且不输出堆栈。
 - [ ] 8.6 AUD-071　`config/cad-mcp.config.schema.json`、`config.py`　给两个路径增加至少一处非空白约束。回归验证纯空白在 schema 和运行时均被拒绝，含中文及内部空格的路径通过。
 - [ ] 8.7 AUD-096　`config.py`　写入与读取共用非空字符串检查。回归验证非字符串写入失败且不创建目标，合法字符串可原样重读。
+- [ ] 8.8 AUD-070　`config.py`、`core/runtime.py`　配置加载和独立日志初始化共用空白覆盖检查。逐变量回归未设置、空串、纯空白及合法覆盖，断言错误含变量名且未在当前目录读写图纸或日志。
 
 ## 9. 安装、回归和手工验证入口
 
@@ -147,8 +150,8 @@
 - [ ] 10.2 在无 COM 环境运行 DXF portable、toolsets、package_layout 和健康测试的 DXF 子集，核对不加载原生依赖。运行 `uv build --wheel`，用隔离环境验证模块命令和已安装入口的退出码一致。
 - [ ] 10.3 回归直连和 webcodex 下的严格与兼容策略，比较工具清单、参数结构及错误信封。确认无工具增删或破坏性协议变化。
 - [ ] 10.4 获授权后仅在隔离测试图运行受影响的 acad 用例，记录原文档列表、当前层、几何和写入前后证据。条件不具备时保留待验，不以模拟结果勾选实机验收。
-- [ ] 10.5 执行 `openspec validate cad-mcp-code-audit --strict --json`，逐项关联 94 个编号与测试证据，核对仅实现纳入项且未改文档和工作流。
+- [ ] 10.5 执行 `openspec validate cad-mcp-code-audit --strict --json`，逐项关联 97 个编号与测试证据，核对仅实现纳入项且未改文档和工作流。
 
 ## Workflow follow-up
 
-- 独立验收与归档依调度另行进行。禁止合并 Spec PR 和 Code PR。
+- Gate 3 完整核验三项裁决及回归证据。独立验收与归档依调度另行进行。严禁自动合并，禁止合并 Spec PR 和 Code PR。
