@@ -167,21 +167,35 @@ def test_aud046_094_rules(monkeypatch):
     }
 
 
-@pytest.mark.parametrize("decimals", [-1, "oops", None, 2])
-def test_aud090_precision(decimals):
+@pytest.mark.parametrize("kind", ["elevation", "water_level"])
+@pytest.mark.parametrize("decimals", [-1, True, False, 2.0, "oops", None, 0, 2, 1000, 1001])
+def test_aud090_precision(decimals, kind):
     from cad_mcp.core.contracts import AnnotationSpec
     from cad_mcp.drawing.annotations import validate_annotation, format_annotation_text
 
     annotation = AnnotationSpec(
         id="n",
         view_id="v",
-        annotation_type="elevation",
+        annotation_type=kind,
         anchor=(1, 2),
         value=2,
         options={} if decimals is None else {"decimals": decimals},
     )
-    if decimals in (-1, "oops"):
-        assert validate_annotation(annotation)[0].semantic_ids == ["n"]
+    if decimals is not None and (type(decimals) is not int or decimals < 0):
+        issue, = validate_annotation(annotation)
+        assert issue.rule_id == "ANNOTATION_PRECISION_INVALID"
+        assert issue.semantic_ids == ["n"] and issue.location == annotation.anchor
     else:
         assert not validate_annotation(annotation)
-        assert format_annotation_text(annotation) == ("+2.000" if decimals is None else "+2.00")
+        digits = 3 if decimals is None else decimals
+        assert format_annotation_text(annotation) == "+2" + ("." + "0" * digits if digits else "")
+
+
+def test_aud090_validation_does_not_render_arbitrary_precision(monkeypatch):
+    from cad_mcp.core.contracts import AnnotationSpec
+    from cad_mcp.drawing import annotations
+
+    annotation = AnnotationSpec(id="precise", view_id="v", annotation_type="elevation",
+                                anchor=(0, 0), value=1, options={"decimals": 10**12})
+    monkeypatch.setattr(annotations, "format_annotation_text", lambda _: pytest.fail("rendered"))
+    assert not annotations.validate_annotation(annotation)

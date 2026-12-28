@@ -16,10 +16,12 @@ from functools import wraps
 import hashlib
 import io
 import json
+import math
 from typing import Any, Literal
 from uuid import uuid4
 
 import ezdxf
+from ezdxf.lldxf.tagwriter import TagCollector
 from pydantic import Field
 
 from cad_mcp.core.contracts import StrictModel, CadOperation
@@ -270,20 +272,56 @@ def _transform_transaction(backend: Any, entity: Any, before: dict[str, Any]) ->
         raise
 
 
+def _dxf_block_entity(entity: Any) -> tuple[Any, ...]:
+    # 使用实际持久化标签，包含扩展数据、嵌套属性和 POLYLINE 子实体。
+    # 省略默认值与写盘一致，避免重新打开后仅默认值显隐不同产生冲突。
+    writer = TagCollector(entity.doc.dxfversion, optional=False)
+    entity.export_dxf(writer)
+    kind = entity.dxftype()
+    if not writer.tags or writer.tags[0].code != 0 or writer.tags[0].value != kind:
+        raise ValueError("块内图元未完整导出")
+    geometry = ()
+    if kind == "LWPOLYLINE":
+        geometry = (entity.dxf.elevation, entity.dxf.thickness, entity.dxf.const_width,
+                    tuple(entity.dxf.extrusion), entity.closed, tuple(entity.get_points("xyseb")))
+    return kind, geometry, tuple(writer.tags)
+
+
 def _block_table(backend: Any) -> dict[str, Any]:
-    """独立记录块定义，包括未在模型空间插入的孤立定义。"""
-    def content(entity: Any) -> tuple[str, Any]:
-        return backend._entity_state_hash(entity), entity_metadata(backend, entity)
+    """逐块记录基点和有序实体，含没有模型空间参照的定义。"""
+    table = {}
+
+    def record(name, origin, content):
+        point = tuple(origin)
+        if (not isinstance(name, str) or not name or name in table
+                or len(point) != 3 or not all(math.isfinite(x) for x in point)):
+            raise ValueError("块名称或基点不可验证")
+        table[name] = point, content
 
     if not is_acad(backend):
-        return {block.name: (tuple(block.block.dxf.base_point), [content(e) for e in block])
-                for block in backend.doc.blocks}
-    table = {}
-    blocks = backend.doc.Blocks
-    for index in range(blocks.Count):
-        block = blocks.Item(index)
-        table[str(block.Name)] = (
-            tuple(block.Origin), [content(block.Item(i)) for i in range(block.Count)])
+        for block in backend.doc.blocks:
+            record(block.name, block.block.dxf.base_point, [_dxf_block_entity(e) for e in block])
+    else:
+        from cad_mcp.drawing.acad_metadata import block_entity_state
+
+        blocks = backend.doc.Blocks
+        count = blocks.Count
+        if type(count) is not int or count < 0:
+            raise ValueError("无法核实块定义数量")
+        for index in range(count):
+            block = blocks.Item(index)
+            size = block.Count
+            if type(size) is not int or size < 0:
+                raise ValueError("无法核实块内图元数量")
+            content = []
+            for i in range(size):
+                entity = block.Item(i)
+                content.append((block_entity_state(entity), entity_metadata(backend, entity)))
+            if block.Count != size:
+                raise ValueError("读取期间块内图元数量发生变化")
+            record(block.Name, block.Origin, content)
+        if blocks.Count != count:
+            raise ValueError("读取期间块定义数量发生变化")
     return table
 
 
@@ -328,9 +366,18 @@ def drawing_transaction(
     transaction_token = None
     active = {name: getattr(backend, name, None) for name in
               ("active_layer", "active_textstyle", "active_dimstyle", "_environment_revision")}
-    before_blocks = _block_table(backend) if blocks else None
-    if acad or verify:
-        before_state = _transaction_state(backend, entities)
+    try:
+        before_blocks = _block_table(backend) if blocks else None
+        if acad or verify:
+            before_state = _transaction_state(backend, entities)
+    except Exception as exc:
+        if not blocks:
+            raise
+        backend._semantic_write_blocked = True
+        error = CadMcpError("无法核实建块前的块定义或图元，已阻止写入", code="EXECUTION_UNKNOWN",
+                            hint="保留当前图纸，人工核对后重启 MCP", details={"write_result_unknown": True})
+        error.rollback_status = "failed_or_unverified"
+        raise error from exc
     if acad:
         started = backend._begin_undo()
         if not started:

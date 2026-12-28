@@ -1,6 +1,7 @@
 """AutoCAD 语义元数据和操作计划。"""
 
 import hashlib
+import math
 import pythoncom
 import win32com.client
 from typing import Any, Dict, List, Optional
@@ -12,6 +13,84 @@ from cad_mcp.core.registry import (
     unpack_metadata,
 )
 from cad_mcp.drawing.com_read import bounding_box, out_pair
+
+
+# 建块事务要求逐项可读的几何证据。不能使用允许缺项的增量同步摘要或包围盒。
+_TEXT_FIELDS = ("TextString", "InsertionPoint", "Height", "Rotation", "StyleName", "Normal",
+                "Alignment", "TextAlignmentPoint", "ObliqueAngle", "ScaleFactor", "Thickness",
+                "Backward", "UpsideDown")
+_ATTRIBUTE_FIELDS = (*_TEXT_FIELDS, "TagString", "Invisible", "Constant", "MTextAttribute")
+_BLOCK_FIELDS = {
+    "AcDbLine": ("StartPoint", "EndPoint", "Normal", "Thickness"),
+    "AcDbPolyline": ("Coordinates", "Closed", "Elevation", "Thickness", "Normal"),
+    "AcDb2dPolyline": ("Coordinates", "Closed", "Elevation", "Thickness", "Normal", "Type"),
+    "AcDb3dPolyline": ("Coordinates", "Closed", "Type"),
+    "AcDbCircle": ("Center", "Radius", "Normal", "Thickness"),
+    "AcDbArc": ("Center", "Radius", "StartAngle", "EndAngle", "Normal", "Thickness"),
+    "AcDbEllipse": ("Center", "MajorAxis", "RadiusRatio", "StartParameter", "EndParameter", "Normal"),
+    "AcDbPoint": ("Coordinates", "Normal", "Thickness"),
+    "AcDbSolid": ("Coordinates", "Normal", "Thickness"),
+    "AcDbFace": ("Coordinates",),
+    "AcDbText": _TEXT_FIELDS,
+    "AcDbMText": ("TextString", "InsertionPoint", "Width", "Height", "Rotation", "StyleName",
+                  "Normal", "AttachmentPoint", "DrawingDirection", "LineSpacingFactor", "LineSpacingStyle"),
+    "AcDbAttributeDefinition": (*_ATTRIBUTE_FIELDS, "PromptString", "Preset", "Verify"),
+    "AcDbAttribute": _ATTRIBUTE_FIELDS,
+    "AcDbBlockReference": ("Name", "EffectiveName", "InsertionPoint", "Normal", "Rotation",
+                            "XScaleFactor", "YScaleFactor", "ZScaleFactor", "HasAttributes",
+                            "IsDynamicBlock"),
+    "AcDbViewport": ("Center", "Width", "Height", "Target", "Direction", "TwistAngle",
+                     "CustomScale", "LensLength", "DisplayLocked"),
+}
+
+
+def _block_value(value: Any) -> Any:
+    if isinstance(value, (tuple, list)) and value:
+        return tuple(_block_value(v) for v in value)
+    if type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value)):
+        return value
+    raise ValueError("块定义属性为空或不可验证")
+
+
+def block_entity_state(entity: Any) -> Dict[str, Any]:
+    """严格读取原生块内实体，任何缺项或未支持的类型均不能证明回滚成功。"""
+    kind = entity.EntityName
+    if kind not in _BLOCK_FIELDS:
+        raise ValueError(f"无法完整核实块内图元类型 {kind}")
+    state = {key: _block_value(getattr(entity, key))
+             for key in ("Handle", "Layer", *_BLOCK_FIELDS[kind])}
+    state["type"] = kind
+    for key in ("StartPoint", "EndPoint", "Normal", "Center", "InsertionPoint",
+                "TextAlignmentPoint", "MajorAxis", "Target", "Direction"):
+        if key in state and (not isinstance(state[key], tuple) or len(state[key]) != 3):
+            raise ValueError(f"块内图元的 {key} 不是完整三维坐标")
+    if kind in ("AcDbPoint", "AcDbSolid", "AcDbFace"):
+        coords = state["Coordinates"]
+        if not isinstance(coords, tuple) or len(coords) != (3 if kind == "AcDbPoint" else 12):
+            raise ValueError("块内图元坐标不完整")
+    if kind in ("AcDbPolyline", "AcDb2dPolyline", "AcDb3dPolyline"):
+        stride = 2 if kind == "AcDbPolyline" else 3
+        coords = state["Coordinates"]
+        if not isinstance(coords, tuple) or len(coords) < 2 * stride or len(coords) % stride:
+            raise ValueError("块内多段线坐标不完整")
+        if kind != "AcDb3dPolyline":
+            # 可变宽多段线不能依赖 ConstantWidth，逐顶点读取起止宽度和凸度。
+            state["segments"] = [
+                (_block_value(entity.GetBulge(i)),
+                 _block_value(out_pair(entity, "GetWidth", leading=(i,), variant_type=pythoncom.VT_R8)))
+                for i in range(len(coords) // stride)
+            ]
+    if state.get("MTextAttribute"):
+        state["MTextAttributeContent"] = _block_value(entity.MTextAttributeContent)
+    if state.get("HasAttributes"):
+        attributes = [*entity.GetAttributes(), *entity.GetConstantAttributes()]
+        if not attributes:
+            raise ValueError("块参照属性未能读回")
+        state["attributes"] = [block_entity_state(item) for item in attributes]
+    if state.get("IsDynamicBlock"):
+        state["properties"] = [(p.PropertyName, _block_value(p.Value))
+                               for p in entity.GetDynamicBlockProperties()]
+    return state
 
 
 class AcadMetadataMixin:
