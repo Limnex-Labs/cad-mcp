@@ -15,12 +15,29 @@ from cad_mcp.core.registry import (
 from cad_mcp.drawing.com_read import bounding_box, out_pair
 
 
-# 建块事务要求逐项可读的几何证据。不能使用允许缺项的增量同步摘要或包围盒。
+# 建块事务要求逐项可读的几何证据。不能使用允许缺项的增量同步摘要或仅靠包围盒。
 _TEXT_FIELDS = ("TextString", "InsertionPoint", "Height", "Rotation", "StyleName", "Normal",
                 "Alignment", "TextAlignmentPoint", "ObliqueAngle", "ScaleFactor", "Thickness",
                 "Backward", "UpsideDown")
 _ATTRIBUTE_FIELDS = (*_TEXT_FIELDS, "TagString", "Invisible", "Constant", "MTextAttribute")
+_DIMENSION_FIELDS = ("Measurement", "Normal", "Rotation", "StyleName", "ScaleFactor",
+                     "TextPosition", "TextOverride", "TextRotation", "TextHeight", "TextColor",
+                     "DimensionLineColor")
 _BLOCK_FIELDS = {
+    "AcDbHatch": ("HatchObjectType", "HatchStyle", "PatternName", "PatternType", "PatternAngle",
+                  "PatternScale", "Area", "Elevation", "Normal", "Origin", "AssociativeHatch", "NumberOfLoops"),
+    "AcDbSpline": ("Degree", "Closed", "IsPeriodic", "IsRational", "ControlPoints", "Knots",
+                   "NumberOfControlPoints", "NumberOfFitPoints"),
+    "AcDbMline": ("Coordinates", "StyleName", "MLineScale", "Justification"),
+    "AcDbRay": ("BasePoint", "DirectionVector"),
+    "AcDbXline": ("BasePoint", "DirectionVector"),
+    "AcDbRotatedDimension": _DIMENSION_FIELDS,
+    "AcDbAlignedDimension": (*_DIMENSION_FIELDS, "ExtLine1Point", "ExtLine2Point"),
+    "AcDbRadialDimension": _DIMENSION_FIELDS,
+    "AcDbDiametricDimension": _DIMENSION_FIELDS,
+    "AcDb2LineAngularDimension": (*_DIMENSION_FIELDS, "ExtLine1StartPoint", "ExtLine1EndPoint",
+                                 "ExtLine2StartPoint", "ExtLine2EndPoint"),
+    "AcDb3PointAngularDimension": (*_DIMENSION_FIELDS, "ExtLine1EndPoint", "ExtLine2EndPoint"),
     "AcDbLine": ("StartPoint", "EndPoint", "Normal", "Thickness"),
     "AcDbPolyline": ("Coordinates", "Closed", "Elevation", "Thickness", "Normal"),
     "AcDb2dPolyline": ("Coordinates", "Closed", "Elevation", "Thickness", "Normal", "Type"),
@@ -52,16 +69,92 @@ def _block_value(value: Any) -> Any:
     raise ValueError("块定义属性为空或不可验证")
 
 
+def _true_color(color: Any) -> tuple[int, int, int, int]:
+    # COM 返回可变对象，必须在撤销前复制通道及颜色来源。
+    method = color.ColorMethod
+    channels = color.Red, color.Green, color.Blue
+    if type(method) is not int or any(type(v) is not int or not 0 <= v <= 255 for v in channels):
+        raise ValueError("块内图元真彩色不可验证")
+    return (method, *channels)
+
+
+def _hatch_state(entity: Any, state: dict[str, Any]) -> None:
+    count = state["NumberOfLoops"]
+    if type(count) is not int or count < 1:
+        raise ValueError("填充边界数量不可验证")
+    loops = []
+    for index in range(count):
+        edges = entity.GetLoopAt(index)
+        if not isinstance(edges, (tuple, list)):
+            edges = (edges,)
+        if not edges or any(edge.EntityName == "AcDbHatch" for edge in edges):
+            raise ValueError("填充边界为空或无效")
+        loops.append([block_entity_state(edge) for edge in edges])
+    state["loops"] = loops
+    if state["HatchObjectType"] == 1:
+        for key in ("GradientName", "GradientAngle", "GradientCentered"):
+            state[key] = _block_value(getattr(entity, key))
+        state["GradientColor1"] = _true_color(entity.GradientColor1)
+        state["GradientColor2"] = _true_color(entity.GradientColor2)
+    elif state["PatternType"] == 0:
+        state["PatternDouble"] = _block_value(entity.PatternDouble)
+        state["PatternSpace"] = _block_value(entity.PatternSpace)
+
+
+def _spline_state(entity: Any, state: dict[str, Any]) -> None:
+    count, fit = state["NumberOfControlPoints"], state["NumberOfFitPoints"]
+    if (type(count) is not int or count < 2 or len(state["ControlPoints"]) != 3 * count
+            or type(fit) is not int or fit < 0):
+        raise ValueError("样条曲线控制点或拟合点数量无效")
+    if state["IsRational"]:
+        state["Weights"] = _block_value(entity.Weights)
+        if len(state["Weights"]) != count:
+            raise ValueError("样条曲线权重不完整")
+    if fit:
+        state["FitPoints"] = _block_value(entity.FitPoints)
+        if len(state["FitPoints"]) != 3 * fit:
+            raise ValueError("样条曲线拟合点不完整")
+        for key in ("FitTolerance", "StartTangent", "EndTangent"):
+            state[key] = _block_value(getattr(entity, key))
+
+
 def block_entity_state(entity: Any) -> Dict[str, Any]:
-    """严格读取原生块内实体，任何缺项或未支持的类型均不能证明回滚成功。"""
+    """严格读取原生块内图元的几何和颜色，供建块事务核对恢复结果。
+
+    Args:
+        entity: 从原生块或填充边界读取的图元。
+    Returns:
+        不持有可变 COM 对象的属性快照。
+    Raises:
+        ValueError: 图元类型不支持或属性不完整。原生读取异常直接传递给事务。
+    """
     kind = entity.EntityName
     if kind not in _BLOCK_FIELDS:
         raise ValueError(f"无法完整核实块内图元类型 {kind}")
     state = {key: _block_value(getattr(entity, key))
              for key in ("Handle", "Layer", *_BLOCK_FIELDS[kind])}
     state["type"] = kind
+    index = entity.Color
+    if type(index) is not int or not 0 <= index <= 256:
+        raise ValueError("块内图元索引色不可验证")
+    state["Color"] = index
+    state["TrueColor"] = _true_color(entity.TrueColor)
+    if kind == "AcDbHatch":
+        _hatch_state(entity, state)
+    elif kind == "AcDbSpline":
+        _spline_state(entity, state)
+    elif kind == "AcDbMline":
+        coords = state["Coordinates"]
+        if not isinstance(coords, tuple) or len(coords) < 6 or len(coords) % 3:
+            raise ValueError("多线坐标不完整")
+    elif kind.endswith("Dimension"):
+        # 原生旋转标注不公开全部定义点，结合度量、文字和样式核对实际范围。
+        state["bounds"] = bounding_box(entity)
     for key in ("StartPoint", "EndPoint", "Normal", "Center", "InsertionPoint",
-                "TextAlignmentPoint", "MajorAxis", "Target", "Direction"):
+                "TextAlignmentPoint", "MajorAxis", "Target", "Direction", "TextPosition",
+                "ExtLine1Point", "ExtLine2Point", "ExtLine1StartPoint", "ExtLine1EndPoint",
+                "ExtLine2StartPoint", "ExtLine2EndPoint", "BasePoint", "DirectionVector",
+                "StartTangent", "EndTangent"):
         if key in state and (not isinstance(state[key], tuple) or len(state[key]) != 3):
             raise ValueError(f"块内图元的 {key} 不是完整三维坐标")
     if kind in ("AcDbPoint", "AcDbSolid", "AcDbFace"):

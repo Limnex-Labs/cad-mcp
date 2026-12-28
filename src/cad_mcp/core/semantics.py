@@ -373,6 +373,14 @@ def drawing_transaction(
     except Exception as exc:
         if not blocks:
             raise
+        if acad:
+            # 此时尚未调用 _begin_undo 或向图纸派发写入，无需撤销或封锁会话。
+            raise CadMcpError(
+                "建块前无法完整读取块定义或图元，未执行写入",
+                code="SEMANTIC_TRANSACTION_REQUIRED",
+                hint="请核对原生块内图元类型、几何及颜色是否可读，当前会话仍可使用",
+                details={"write_result_unknown": False, "rollback_status": "not_started"},
+            ) from exc
         backend._semantic_write_blocked = True
         error = CadMcpError("无法核实建块前的块定义或图元，已阻止写入", code="EXECUTION_UNKNOWN",
                             hint="保留当前图纸，人工核对后重启 MCP", details={"write_result_unknown": True})
@@ -671,14 +679,17 @@ def protect_tool(fn, *, read_only, settings, backend):
                             raise semantic_error(f"操作产生未绑定身份的新图元 {handle}", "SEMANTIC_VERIFY_FAILED")
                 return result
         except Exception as exc:
-            if getattr(exc, "rollback_status", None) == "failed_or_unverified":
+            status = getattr(exc, "rollback_status", "not_started")
+            if status == "failed_or_unverified":
                 raw._semantic_write_blocked = True
-            if isinstance(exc, _FailedResult):
-                payload = json.loads(exc.result)
-                status = getattr(exc, "rollback_status", "not_started")
+            unknown_block = ordinary and acquired and status == "failed_or_unverified"
+            if isinstance(exc, _FailedResult) or unknown_block:
+                payload = json.loads(exc.result if isinstance(exc, _FailedResult) else failure_json(exc, name))
                 payload["semantic_rollback_status"] = status
                 detail = payload.setdefault("error_detail", {})
                 detail.setdefault("details", {})["rollback_status"] = status
+                if unknown_block:
+                    detail["details"]["write_result_unknown"] = True
                 if status == "succeeded" and detail.get("code") == "EXECUTION_UNKNOWN":
                     detail.update(code="OPERATION_ROLLED_BACK", retryable=False, hint="本次操作已核对并撤销，未保存")
                     detail["details"]["write_result_unknown"] = False
