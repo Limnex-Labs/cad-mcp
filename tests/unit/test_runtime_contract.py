@@ -72,3 +72,48 @@ def test_rotating_log_limits_are_bounded(tmp_path):
     assert handlers
     assert handlers[0].maxBytes == LOG_MAX_BYTES
     assert handlers[0].backupCount == LOG_BACKUP_COUNT
+
+
+def test_aud064_validation_payload():
+    import pytest
+    from pydantic import ValidationError
+    from cad_mcp import server
+
+    with pytest.raises(ValidationError) as error:
+        server.SwitchModeInput(mode="sentinel_xyz")
+    response = failure_json(error.value, "cad_switch_mode")
+    assert "sentinel_xyz" not in response
+    detail = json.loads(response)["error_detail"]
+    assert detail["request_id"] and detail["details"]["validation_errors"][0]["loc"] == ["mode"]
+
+
+def test_aud063_two_rotating_writers(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    code = """
+from cad_mcp.core import runtime
+import sys
+runtime.LOG_MAX_BYTES=512
+logger=runtime.setup_logging(role=sys.argv[1])
+for i in range(50):
+    logger.warning('x'*100)
+logger.warning('last-'+sys.argv[1])
+"""
+    for _ in range(2):
+        writers = [
+            subprocess.Popen(
+                [sys.executable, "-c", code, role],
+                stderr=subprocess.PIPE,
+                env=dict(os.environ, CAD_LOG_DIR=str(tmp_path)),
+            )
+            for role in ("server", "worker")
+        ]
+        for writer in writers:
+            _, errors = writer.communicate(timeout=20)
+            assert writer.returncode == 0 and b"Logging error" not in errors
+    files = list(tmp_path.glob("*.log*"))
+    assert len(files) <= 6
+    text = "".join(p.read_text(encoding="utf8") for p in files)
+    assert "last-server" in text and "last-worker" in text

@@ -1,21 +1,42 @@
 """AutoCAD 图纸生命周期。"""
 
 import os
-import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 from cad_mcp.core.open_paths import resolve_open_drawing_path
-from cad_mcp.core.runtime import health_metadata, record_error
+from cad_mcp.core.runtime import CadMcpError, health_metadata, record_error
 from cad_mcp.drawing.file_names import _WINDOWS_INVALID_FILENAME_CHARS, _WINDOWS_RESERVED_NAMES
-from cad_mcp.dwt.autocad import _safe_get
+from cad_mcp.core.write_safety import block_error
 
 
 # 保存格式常量（AutoCAD 文件格式枚举）：64 = ac2018_dwg
 SAVE_FORMAT_DWG = 64
 
 
+class _UnknownWrite(CadMcpError, RuntimeError):
+    def __init__(self, message: str):
+        super().__init__(message, code="EXECUTION_UNKNOWN", hint="保留图纸，人工核对后重启 MCP")
+
+
 class AcadSessionMixin:
     """AutoCAD 图纸生命周期。"""
+
+    def _clear_binding(self) -> None:
+        if self.current_path is not None:
+            self._last_path = self.current_path
+        self.doc = self.msp = self.current_path = self._owned_doc = None
+        self._own_document = self._first_save = self._undo_mark_open = False
+        self.active_layer = ""
+
+    def _require_known_write(self) -> None:
+        if getattr(self, "_semantic_write_blocked", False):
+            raise block_error()
+
+    def _unknown(self, message: str) -> RuntimeError:
+        self._semantic_write_blocked = True
+        error = _UnknownWrite(message)
+        error.rollback_status = "not_verified"
+        return error
 
     def _safe_path(
         self,
@@ -114,54 +135,17 @@ class AcadSessionMixin:
         acad = self._connect()
         self._wait_acad_ready(acad)
         template, template_source = self._resolve_new_drawing_template(acad, template_path)
-        self._own_document = False
-        doc = None
-        add_error = None
+        self._require_known_write()
         try:
-            before_count = acad.Documents.Count
-        except Exception:
-            before_count = None
-
-        # AutoCAD 偶尔会在 Documents.Add 已创建文档后才返回 COM 异常。
-        # 只有确认文档数量增加，才允许通过 ActiveDocument 找回这次新建的文档。
-        for attempt in range(3):
-            try:
-                new = acad.Documents.Add(str(template))
-                _ = new.ModelSpace          # 验证返回的文档对象确实可用
-                doc = new
-                break
-            except Exception as e:
-                add_error = e
-                created_after_error = False
-                if before_count is not None:
-                    for _ in range(5):
-                        try:
-                            if acad.Documents.Count > before_count:
-                                created_after_error = True
-                                self._wait_acad_ready(acad)
-                                candidate = acad.ActiveDocument
-                                _ = candidate.ModelSpace
-                                doc = candidate
-                                break
-                        except Exception:
-                            pass
-                        time.sleep(1)
-                # 已确认文档数量增加但无法重新获取对象时，不再重复 Add，避免多建空白文档。
-                if created_after_error and doc is None:
-                    break
-                if doc is not None or attempt == 2:
-                    break
-                self._wait_acad_ready(acad)
-
-        if doc is None:
-            raise RuntimeError(
-                f"AutoCAD 新建文档失败（文件名: {path.name}，模板: {template}）："
-                f"{add_error}") from add_error
-        self._own_document = True
-        # 新建文档尚未 SaveAs 到目标路径，不能用 filename 校验 FullName。
-        self._use_doc(doc)
-        self._ensure_chinese_textstyle()
+            # Add 的返回对象是本次创建的唯一凭据，计数差及活动窗口均不能证明归属。
+            doc = acad.Documents.Add(str(template))
+            self._use_doc(doc)
+        except Exception as exc:
+            raise self._unknown(f"新建文档结果未知，未重试: {path.name}: {exc}") from exc
         self.current_path = path
+        self._owned_doc = self.doc
+        self._own_document = self._first_save = True
+        self._ensure_chinese_textstyle()
         return {
             "message": "已在 AutoCAD 使用模板新建文档（DWG 模式）",
             "path": str(self.current_path),
@@ -184,18 +168,52 @@ class AcadSessionMixin:
             self._assert_no_external_lock(path)
             doc = acad.Documents.Open(str(path))
             opened_here = True
-        if bool(_safe_get(doc, "ReadOnly", False)):
-            if opened_here:
-                try:
-                    doc.Close(False)
-                except Exception:
-                    pass
-            raise PermissionError(
-                f"AutoCAD 以只读方式打开了 {path.name}；未绑定为可写当前图纸")
-        self._use_doc(doc, expected_path=path)
+        try:
+            self._check_writable(doc)
+            self._use_doc(doc, expected_path=path)
+        except Exception as exc:
+            if not opened_here:
+                raise
+            try:
+                doc.Close(False)
+            except Exception as cleanup:
+                raise self._unknown(f"{exc}；关闭本次打开的对象失败: {cleanup}") from exc
+            raise type(exc)(f"{exc}；已关闭本次打开的对象") from exc
+        self._owned_doc = None
+        self._own_document = self._first_save = False
         self.current_path = path
         count = self.msp.Count
         return f"已在 AutoCAD 打开 {path.name}，模型空间共 {count} 个图元"
+
+    @staticmethod
+    def _check_writable(doc: Any) -> None:
+        try:
+            readonly = doc.ReadOnly
+        except Exception as exc:
+            raise PermissionError("无法核实文档是否可写") from exc
+        if readonly is not False:
+            raise PermissionError("AutoCAD 以只读方式打开或无法核实可写状态")
+
+    def _save_verified(self, path: Path, *, save_as: bool, overwrite: bool = False) -> None:
+        if save_as:
+            if path.exists() and not overwrite:
+                raise FileExistsError(f"目标已存在，未覆盖: {path}")
+            if self.acad is not None and self._find_open_document(self.acad, path, strict=True) is not None:
+                raise PermissionError(f"目标已在 AutoCAD 中打开，未覆盖: {path}")
+            self._assert_no_external_lock(path)
+        elif self._document_path(self.doc) != path.resolve():
+            raise PermissionError("当前文档路径与绑定不符，未保存")
+        try:
+            if save_as:
+                self.doc.SaveAs(str(path), SAVE_FORMAT_DWG)
+            else:
+                self.doc.Save()
+            if self._document_path(self.doc) != path.resolve():
+                raise RuntimeError("无法核实保存后的实际文档路径")
+        except Exception as exc:
+            raise self._unknown(f"保存失败: {path}: {exc}") from exc
+        self.current_path = path
+        self._first_save = False
 
     def save(self) -> str:
         """保存当前文档为 DWG。
@@ -203,45 +221,22 @@ class AcadSessionMixin:
         新建文档（未关联路径）用 SaveAs 指定文件名；从文件打开的文档用 Save 覆盖
         （AutoCAD 对已打开的文档执行 SaveAs 到同一路径会报"保存文档时出错"）。
         """
+        self._require_known_write()
         self._check_doc()
         original_path = self.current_path
         path = (original_path.with_suffix(".dwg")
                 if original_path.suffix.lower() == ".dxf" else original_path)
-        converting = path != original_path
-        if converting and path.exists():
-            raise FileExistsError(f"DWG 目标已存在，未覆盖: {path}")
-        if converting:
-            self._assert_no_external_lock(path)
-        try:
-            if self._own_document or converting:
-                self.doc.SaveAs(str(path), SAVE_FORMAT_DWG)
-            else:
-                self.doc.Save()
-        except Exception as exc:
-            raise RuntimeError(f"保存失败: {path}: {exc}") from exc
-        try:
-            actual_path = Path(str(self.doc.FullName)).resolve()
-        except Exception as exc:
-            raise RuntimeError(f"保存后无法核实实际文档路径: {path}: {exc}") from exc
-        if str(actual_path).casefold() != str(path.resolve()).casefold():
-            raise RuntimeError(
-                f"保存后文档路径不一致，预期 {path.resolve()}，实际 {actual_path}")
-        self.current_path = path
+        self._save_verified(path, save_as=self._first_save or path != original_path)
         return f"已保存: {path}"
 
     def save_as(self, filename: str, overwrite: bool = False) -> Dict[str, Any]:
         """把当前文档另存到受控图纸目录，不允许静默覆盖。"""
+        self._require_known_write()
         self._check_doc()
         path = self._safe_path(filename, allowed_suffixes=(".dwg",))
         if self.current_path and path.resolve() == self.current_path.resolve():
             raise ValueError("另存目标与当前图纸相同；请使用 cad_save_drawing")
-        if path.exists() and not overwrite:
-            raise FileExistsError(f"目标文件已存在，未覆盖: {path}")
-        if self.acad is not None and self._find_open_document(self.acad, path) is not None:
-            raise PermissionError(f"另存目标已在 AutoCAD 中打开，未覆盖: {path}")
-        self._assert_no_external_lock(path)
-        self.doc.SaveAs(str(path), SAVE_FORMAT_DWG)
-        self.current_path = path
+        self._save_verified(path, save_as=True, overwrite=overwrite)
         return {"message": f"已另存为: {path}", "path": str(path), "mode": "acad"}
 
     def health(self, reconnect: bool = False) -> Dict[str, Any]:
@@ -294,15 +289,14 @@ class AcadSessionMixin:
 
     def close_document(self, save: bool = False) -> str:
         """关闭本实例新建的文档（用于测试清理）。只关自己新建的，绝不关用户文档。"""
-        if self._own_document and self.doc is not None:
+        self._require_known_write()
+        if self._own_document and self.doc is not None and self.doc is self._owned_doc:
             try:
                 name = self.doc.Name
                 if save:
                     self.save()
                 self.doc.Close(False)
-                self.doc = None
-                self.msp = None
-                self._own_document = False
+                self._clear_binding()
                 self._maybe_release_acad()
                 return f"已关闭测试文档 {name}"
             except Exception as exc:
@@ -311,6 +305,7 @@ class AcadSessionMixin:
 
     def close_drawing(self, save: bool = False) -> str:
         """关闭当前 AutoCAD 文档（用户主动关闭）。save=True 保存后关，False 不保存。"""
+        self._require_known_write()
         self._ensure_connected()
         if self.doc is None:
             return "当前没有打开的 AutoCAD 文档"
@@ -321,14 +316,13 @@ class AcadSessionMixin:
             self.doc.Close(False)
         except Exception as exc:
             raise RuntimeError(f"关闭文档失败: {exc}") from exc
-        self.doc = None
-        self.msp = None
-        self._own_document = False
+        self._clear_binding()
         self._maybe_release_acad()
         return f"已关闭文档 {name}" + ("（已保存）" if save else "")
 
     def quit(self) -> str:
         """只退出当前已连接的精确 AutoCAD 实例，绝不为退出操作新建或接管实例。"""
+        self._require_known_write()
         if self.acad is None:
             self._release_autocad_lock()
             return "未连接 AutoCAD；未启动或接管任何实例"
@@ -337,10 +331,6 @@ class AcadSessionMixin:
         except Exception as exc:
             raise RuntimeError(f"退出失败（可能 CAD 正忙）: {exc}") from exc
         self.acad = None
-        self.doc = None
-        self.msp = None
-        self.current_path = None
-        self._own_document = False
-        self._undo_mark_open = False
+        self._clear_binding()
         self._release_autocad_lock()   # 释放操作锁，其他客户端可接上
         return "已退出 AutoCAD，文件锁已释放"

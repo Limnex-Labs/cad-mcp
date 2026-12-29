@@ -328,3 +328,175 @@ def test_acad_quit_uses_only_current_application_and_clears_state(
     assert backend._own_document is False
     assert backend._undo_mark_open is False
     assert released == [True]
+
+
+def _session_doc(path, layer="B"):
+    from unittest.mock import Mock
+
+    doc = SimpleNamespace(
+        FullName=str(path),
+        Name=path.name,
+        ReadOnly=False,
+        ModelSpace=SimpleNamespace(Count=0),
+        ActiveLayer=SimpleNamespace(Name=layer),
+        Close=Mock(spec=lambda _: None),
+        Save=Mock(spec=lambda: None),
+    )
+    doc.SaveAs = Mock(
+        spec=lambda name, _: None, side_effect=lambda name, _: setattr(doc, "FullName", name)
+    )
+    return doc
+
+
+def _session(tmp_path, doc):
+    from unittest.mock import Mock
+
+    backend = AcadBackend(tmp_path)
+    docs = SimpleNamespace(Count=0, Add=Mock(return_value=doc), Open=Mock(return_value=doc))
+    backend.acad = SimpleNamespace(Documents=docs)
+    backend._connect = lambda: backend.acad
+    backend._wait_acad_ready = lambda app: None
+    backend._ensure_chinese_textstyle = lambda: None
+    backend._resolve_new_drawing_template = lambda *args: (tmp_path / "sample.dwt", "explicit")
+    return backend, docs
+
+
+@pytest.mark.parametrize("name", ["", "other.dwg", "target.dwg"])
+def test_aud019_positive_path_required(tmp_path, name):
+    doc = _session_doc(tmp_path / "other.dwg")
+    backend, _ = _session(tmp_path, doc)
+    backend.doc = previous = object()
+    expected = tmp_path / "target.dwg"
+    doc.FullName = str(tmp_path / name) if name else ""
+    backend.acad.ActiveDocument = doc
+    if name != "target.dwg":
+        with pytest.raises(RuntimeError):
+            backend._use_doc(doc, expected, timeout=0.04)
+        assert backend.doc is previous
+    else:
+        backend._use_doc(doc, expected, timeout=0.1)
+        assert backend.msp is doc.ModelSpace
+
+
+def test_aud020_056_switch_ownership_and_layer(tmp_path):
+    target = tmp_path / "existing.dwg"
+    target.touch()
+    doc = _session_doc(target)
+    backend, docs = _session(tmp_path, doc)
+    docs.Add.return_value = _session_doc(tmp_path / "unsaved", "A")
+    backend.new_drawing("new")
+    assert backend.active_layer == "A"
+    backend.open_drawing(target.name)
+    assert backend.active_layer == "B"
+    doc.Layers = SimpleNamespace(Item=lambda name: SimpleNamespace(Name=name))
+    doc.ModelSpace.AddLine = lambda *_: SimpleNamespace(Handle="A", Layer=doc.ActiveLayer.Name)
+    backend._layer_exists = lambda name: name == "B"
+    assert backend.draw_line(0, 0, 1, 1)["layer"] == "B"
+    backend.close_document()
+    doc.Close.assert_not_called()
+    assert not backend._own_document
+
+
+@pytest.mark.parametrize("fault", ["count", "concurrent", "timeout"])
+def test_aud020_021_add_unknown(tmp_path, fault):
+    doc = _session_doc(tmp_path / "old")
+    backend, docs = _session(tmp_path, doc)
+    backend.new_drawing("old")
+    previous = vars(backend).copy()
+    docs.Add.reset_mock()
+    backend.acad.ActiveDocument = _session_doc(tmp_path / "stranger")
+
+    def fail(path):
+        docs.Count = 2
+        raise TimeoutError("unknown")
+
+    docs.Add.side_effect = fail
+    if fault == "count":
+
+        class BrokenCount:
+            Add = docs.Add
+
+            @property
+            def Count(self):
+                raise OSError("count")
+
+        backend.acad.Documents = BrokenCount()
+    with pytest.raises(Exception) as error:
+        backend.new_drawing("new")
+    assert docs.Add.call_count == 1
+    assert error.value.code == "EXECUTION_UNKNOWN"
+    for key in ("doc", "msp", "current_path", "_own_document"):
+        assert getattr(backend, key) == previous[key]
+
+
+@pytest.mark.parametrize("read_only", [True, None, "error"])
+def test_aud022_recovered_readonly(tmp_path, read_only):
+    target = tmp_path / "target.dwg"
+    doc = _session_doc(target)
+    doc.ReadOnly = read_only
+    if read_only == "error":
+        del doc.ReadOnly
+    backend, _ = _session(tmp_path, doc)
+    backend.doc = previous = object()
+    backend.acad.ActiveDocument = doc
+    with pytest.raises((PermissionError, RuntimeError)):
+        backend._use_doc(_session_doc(tmp_path / "other"), target, timeout=0.04)
+    assert backend.doc is previous
+    doc.Close.assert_not_called()
+
+
+def test_aud023_first_save_separate_from_ownership(tmp_path):
+    doc = _session_doc(tmp_path / "unsaved")
+    backend, _ = _session(tmp_path, doc)
+    backend.new_drawing("new")
+    backend._check_doc = lambda: None
+    backend.save()
+    backend.save()
+    assert doc.SaveAs.call_count == doc.Save.call_count == 1
+    assert backend._own_document
+    backend.current_path = tmp_path / "other.dxf"
+    backend.save()
+    assert doc.SaveAs.call_count == 2
+
+
+@pytest.mark.parametrize("suffix", [".dwg", ".dwl", ".dwl2"])
+def test_aud024_late_conflict(tmp_path, suffix):
+    doc = _session_doc(tmp_path / "unsaved")
+    backend, _ = _session(tmp_path, doc)
+    backend.new_drawing("new")
+    backend._check_doc = lambda: None
+    target = tmp_path / ("new" + suffix)
+    target.write_bytes(b"competitor")
+    with pytest.raises((FileExistsError, PermissionError)):
+        backend.save()
+    doc.SaveAs.assert_not_called()
+    assert target.read_bytes() == b"competitor"
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("actual", ["wrong", None])
+def test_aud025_unverified_save_blocks(tmp_path, explicit, actual):
+    doc = _session_doc(tmp_path / "unsaved")
+    backend, _ = _session(tmp_path, doc)
+    backend.new_drawing("new")
+    backend._check_doc = lambda: None
+    doc.SaveAs.side_effect = None
+    doc.FullName = actual
+    with pytest.raises(Exception) as error:
+        backend.save_as("another") if explicit else backend.save()
+    assert error.value.code == "EXECUTION_UNKNOWN"
+    assert backend.current_path == tmp_path / "new.dwg"
+    assert backend._semantic_write_blocked
+    with pytest.raises(Exception, match="阻止"):
+        backend.save()
+    assert doc.SaveAs.call_count == 1
+
+
+def test_aud057_lost_modelspace(tmp_path):
+    doc = _session_doc(tmp_path / "unsaved")
+    backend, _ = _session(tmp_path, doc)
+    backend.new_drawing("new")
+    backend.msp = object()
+    backend._ensure_connected()
+    assert backend.doc is backend.msp is backend.current_path is None
+    assert not backend._own_document

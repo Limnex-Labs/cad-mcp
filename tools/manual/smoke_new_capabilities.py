@@ -2,25 +2,29 @@
 """新制图环境能力的无 AutoCAD 回归测试（DXF 后端 + MCP 工具层）。"""
 import json
 import os
-import shutil
+import tempfile
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DIR = PLUGIN_ROOT / "src"
-TEST_DIR = PLUGIN_ROOT / ".cache" / "manual" / "new-capabilities"
-os.environ["CAD_LOG_DIR"] = str(TEST_DIR / "logs")
-shutil.rmtree(TEST_DIR, ignore_errors=True)
-os.environ["CAD_DRAWINGS_DIR"] = str(TEST_DIR)
-sys.path.insert(0, str(SOURCE_DIR))
-
-from cad_mcp.drawing.document import CadDocument  # noqa: E402
-from cad_mcp.drawing.autocad import AcadBackend  # noqa: E402
-from cad_mcp import server as cad_mcp_server  # noqa: E402
 
 
 def main() -> None:
+    manual = PLUGIN_ROOT / ".cache" / "manual"
+    manual.mkdir(parents=True, exist_ok=True)
+    TEST_DIR = Path(tempfile.mkdtemp(prefix="new-capabilities-", dir=manual))
+    print(f"测试目录 {TEST_DIR}", flush=True)
+    os.environ.update(CAD_MODE="dxf", CAD_SEMANTIC_POLICY="legacy", CAD_MCP_TOOLSET="all",
+                      CAD_CONFIG_FILE=str(TEST_DIR / "absent.json"), CAD_LOG_DIR=str(TEST_DIR / "logs"),
+                      CAD_DRAWINGS_DIR=str(TEST_DIR))
+    sys.path.insert(0, str(SOURCE_DIR))
+
+    from cad_mcp.drawing.document import CadDocument  # noqa: E402
+    from cad_mcp.drawing.autocad import AcadBackend  # noqa: E402
+    from cad_mcp import server as cad_mcp_server  # noqa: E402
+
     # 模板解析无需启动 AutoCAD：显式路径优先，留空时读取 QNewTemplateFile。
     fake_template = TEST_DIR / "test-default.dwt"
     fake_template.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +105,7 @@ def main() -> None:
         "cad_draw_mline", "cad_explode", "cad_join_polyline",
         "cad_offset", "cad_copy_linear",
     }
+    assert names == set(cad_mcp_server._FULL_TOOL_REGISTRY)
     assert expected <= names, expected - names
     print("PASS: 新制图环境能力与 MCP 工具注册测试通过")
 

@@ -50,6 +50,7 @@ def metadata_for_operation(
     return {
         **operation.metadata,
         "schema": XDATA_SCHEMA_VERSION,
+        "state_hash_version": 2,
         "project_id": project_id,
         "semantic_id": operation.semantic_id,
         "view_id": operation.view_id,
@@ -106,16 +107,16 @@ class ManagedEntityRecord:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
-def index_records(records: Iterable[ManagedEntityRecord]) -> Dict[str, List[ManagedEntityRecord]]:
-    result: Dict[str, List[ManagedEntityRecord]] = {}
+def index_records(records: Iterable[ManagedEntityRecord]) -> Dict[tuple[str, str | None, str], List[ManagedEntityRecord]]:
+    result: Dict[tuple[str, str | None, str], List[ManagedEntityRecord]] = {}
     for record in records:
-        key = f"{record.semantic_id}|{record.view_id or ''}|{record.role}"
+        key = (record.semantic_id, record.view_id, record.role)
         result.setdefault(key, []).append(record)
     return result
 
 
-def operation_key(operation: CadOperation) -> str:
-    return f"{operation.semantic_id}|{operation.view_id or ''}|{operation.role}"
+def operation_key(operation: CadOperation) -> tuple[str, str | None, str]:
+    return operation.semantic_id, operation.view_id, operation.role
 
 
 def _difference_entry(
@@ -209,6 +210,10 @@ def reconcile_plan(
             continue
         records = next(iter(groups.values()))
         consumed_handles.update(record.handle for record in records)
+        if any(record.metadata.get("materialized_hash") and record.metadata.get("state_hash_version") != 2
+               for record in records):
+            conflicts.append(_difference_entry(operation, records, reason="legacy_state_requires_review"))
+            continue
         modified = [record for record in records if record.manually_modified]
         complete = _operation_group_complete(records)
         if complete and not modified:
@@ -268,6 +273,10 @@ def reconcile_plan(
             continue
         records = next(iter(groups.values()))
         consumed_handles.update(record.handle for record in records)
+        if any(record.metadata.get("materialized_hash") and record.metadata.get("state_hash_version") != 2
+               for record in records):
+            conflicts.append(_difference_entry(operation, records, reason="legacy_state_requires_review"))
+            continue
         modified = [record for record in records if record.manually_modified]
         if modified and policy != "replace_scope":
             conflicts.append(_difference_entry(
@@ -294,6 +303,10 @@ def reconcile_plan(
         deletes = [record for record in current_project
                    if record.handle not in consumed_handles
                    and record.view_id in scope_views]
+        for record in list(deletes):
+            if record.metadata.get("materialized_hash") and record.metadata.get("state_hash_version") != 2:
+                conflicts.append(_difference_entry(None, [record], reason="legacy_state_requires_review"))
+                deletes.remove(record)
     return {
         "policy": policy,
         "create": creates,

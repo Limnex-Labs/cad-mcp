@@ -195,6 +195,16 @@ def estimate_text_bounds(annotation: AnnotationSpec, scale_denominator: float) -
 
 def validate_annotation(annotation: AnnotationSpec) -> List[ValidationIssue]:
     issues: List[ValidationIssue] = []
+    if annotation.annotation_type in {"elevation", "water_level"}:
+        precision = annotation.options.get("decimals", 3)
+        if type(precision) is not int or precision < 0:
+            return [ValidationIssue(
+                severity="error", rule_id="ANNOTATION_PRECISION_INVALID",
+                message=f"标注 {annotation.id} 精度必须是非负整数",
+                semantic_ids=[annotation.id], location=annotation.anchor)]
+        # 校验只需确定是否有可显示的内容，避免为精度较大的数值提前分配字符串。
+        if annotation.text or annotation.value is not None:
+            return issues
     if not format_annotation_text(annotation) and annotation.annotation_type not in {"flow_arrow"}:
         issues.append(ValidationIssue(
             severity="error",

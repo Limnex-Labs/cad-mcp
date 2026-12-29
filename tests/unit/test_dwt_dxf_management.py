@@ -261,3 +261,76 @@ def test_mcp_layer_extension_and_unknown_tag_result(monkeypatch, tmp_path):
     assert layer["description"] == "不出图"
     assert layer["locked"] is True
     assert layer["transparency"] == 30
+
+
+def test_aud011_012_wall_and_rename(tmp_path):
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("new")
+    for layer in ("WALL", "B"):
+        assert cad.doc.header["$CLAYER"] == cad.active_layer == layer
+        assert next(i["name"] for i in cad.list_layers_detailed()["layers"] if i["is_current"]) == layer
+        cad.save()
+        cad.close_drawing()
+        cad.open_drawing("new.dxf")
+        cad.draw_line(1, 1, 2, 2)
+        assert cad.msp[-1].dxf.layer == layer
+        assert cad.delete_layer([layer])["results"][0]["status"] == "skipped"
+        if layer == "WALL":
+            cad.rename_layer(layer, "B")
+
+
+@pytest.mark.parametrize("fault", ["scan", "header", "move", "duplicate"])
+def test_aud013_014_015_reject_unsafe_layer_delete(tmp_path, monkeypatch, fault):
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("new")
+    cad.doc.layers.add("left")
+    lines = [cad.msp.add_line((0, 0), (1, i), dxfattribs={"layer": "left"}) for i in range(2)]
+    namespace = type(lines[1].dxf)
+    if fault == "move":
+        original = namespace.__setattr__
+
+        def assign(self, key, value):
+            if self is lines[1].dxf and key == "layer" and value == "0":
+                raise RuntimeError("move")
+            return original(self, key, value)
+
+        monkeypatch.setattr(namespace, "__setattr__", assign)
+        with pytest.raises(RuntimeError):
+            cad.delete_layer(["left"], require_empty=False, allow_nonempty=True, dry_run=False)
+    elif fault == "duplicate":
+        for dry in (True, False):
+            with pytest.raises(ValueError):
+                cad.delete_layer(["left", "LEFT"], dry_run=dry, require_empty=False, allow_nonempty=True)
+    else:
+        if fault == "scan":
+            original = namespace.hasattr
+
+            def has(self, key):
+                if self is lines[1].dxf and key == "layer":
+                    raise OSError("scan")
+                return original(self, key)
+
+            monkeypatch.setattr(namespace, "hasattr", has)
+        else:
+            del cad.doc.header["$CLAYER"]
+        for dry in (True, False):
+            result = cad.delete_layer(["left"], require_empty=False, allow_nonempty=True, dry_run=dry)
+            assert result["results"][0]["status"] == "skipped"
+    assert "left" in cad.doc.layers and [x.dxf.layer for x in lines] == ["left", "left"]
+
+
+def test_aud016_018_simulate_and_preserve_user_viewport(tmp_path):
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("new")
+    paper = cad.doc.layouts.new("P")
+    viewport = paper.add_viewport((5, 5), (4, 4), (0, 0), 4)
+    viewport.dxf.id = 2
+    assert cad.delete_layout(["P"])["results"][0]["status"] == "skipped"
+    viewport.dxf.id = 1
+    for dry in (True, False):
+        rows = cad.delete_layout(["P", "p", "Layout1"], dry_run=dry)["results"]
+        assert [r["status"] for r in rows] == [
+            "would_delete" if dry else "deleted",
+            "skipped",
+            "skipped",
+        ]

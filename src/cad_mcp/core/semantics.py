@@ -16,10 +16,12 @@ from functools import wraps
 import hashlib
 import io
 import json
+import math
 from typing import Any, Literal
 from uuid import uuid4
 
 import ezdxf
+from ezdxf.lldxf.tagwriter import TagCollector
 from pydantic import Field
 
 from cad_mcp.core.contracts import StrictModel, CadOperation
@@ -202,6 +204,8 @@ def drawing_entities(backend):
 
 def entity_metadata(backend, entity):
     """Do not conflate unreadable/corrupt data with missing data."""
+    if hasattr(backend, "_read_metadata"):
+        return backend._read_metadata(entity)
     if not is_acad(backend):
         from cad_mcp.core.registry import XDATA_APP_NAME
         if not entity.has_xdata(XDATA_APP_NAME):
@@ -268,15 +272,84 @@ def _transform_transaction(backend: Any, entity: Any, before: dict[str, Any]) ->
         raise
 
 
+def _dxf_block_entity(entity: Any) -> tuple[Any, ...]:
+    # 使用实际持久化标签，包含扩展数据、嵌套属性和 POLYLINE 子实体。
+    # 省略默认值与写盘一致，避免重新打开后仅默认值显隐不同产生冲突。
+    writer = TagCollector(entity.doc.dxfversion, optional=False)
+    entity.export_dxf(writer)
+    kind = entity.dxftype()
+    if not writer.tags or writer.tags[0].code != 0 or writer.tags[0].value != kind:
+        raise ValueError("块内图元未完整导出")
+    geometry = ()
+    if kind == "LWPOLYLINE":
+        geometry = (entity.dxf.elevation, entity.dxf.thickness, entity.dxf.const_width,
+                    tuple(entity.dxf.extrusion), entity.closed, tuple(entity.get_points("xyseb")))
+    return kind, geometry, tuple(writer.tags)
+
+
+def _block_table(backend: Any) -> dict[str, Any]:
+    """逐块记录基点和有序实体，含没有模型空间参照的定义。"""
+    table = {}
+
+    def record(name, origin, content):
+        point = tuple(origin)
+        if (not isinstance(name, str) or not name or name in table
+                or len(point) != 3 or not all(math.isfinite(x) for x in point)):
+            raise ValueError("块名称或基点不可验证")
+        table[name] = point, content
+
+    if not is_acad(backend):
+        for block in backend.doc.blocks:
+            record(block.name, block.block.dxf.base_point, [_dxf_block_entity(e) for e in block])
+    else:
+        from cad_mcp.drawing.acad_metadata import block_entity_state
+
+        blocks = backend.doc.Blocks
+        count = blocks.Count
+        if type(count) is not int or count < 0:
+            raise ValueError("无法核实块定义数量")
+        for index in range(count):
+            block = blocks.Item(index)
+            size = block.Count
+            if type(size) is not int or size < 0:
+                raise ValueError("无法核实块内图元数量")
+            content = []
+            for i in range(size):
+                entity = block.Item(i)
+                content.append((block_entity_state(entity), entity_metadata(backend, entity)))
+            if block.Count != size:
+                raise ValueError("读取期间块内图元数量发生变化")
+            record(block.Name, block.Origin, content)
+        if blocks.Count != count:
+            raise ValueError("读取期间块定义数量发生变化")
+    return table
+
+
+def _inherit(backend: Any, sources: list[Any]) -> SemanticBinding:
+    records = [entity_metadata(backend, e) for e in sources]
+    if any(not record or not all(record.get(k) for k in ("project_id", "semantic_id", "role"))
+           for record in records):
+        raise semantic_error("源图元缺失工程归属")
+    if any(read_object(backend, r["project_id"], r["semantic_id"]) is None for r in records):
+        raise semantic_error("源图元引用的工程对象尚未登记", "SEMANTIC_NOT_FOUND")
+    owners = {(r["project_id"], r["semantic_id"], r["role"], r.get("view_id")) for r in records}
+    if len(owners) != 1 or any(r.get("object_id", r["semantic_id"]) != r["semantic_id"] for r in records):
+        raise semantic_error("源图元的工程归属、角色或视图不唯一", "SEMANTIC_CONFLICT")
+    project, obj, role, view = owners.pop()
+    return SemanticBinding(project_id=project, object_id=obj, role=role, view_id=view)
+
+
 @contextmanager
 def drawing_transaction(
-    backend: Any, *, entities: dict[str, Any] | None = None,
+    backend: Any, *, entities: dict[str, Any] | None = None, verify: bool = False, blocks: bool = False,
 ) -> Iterator[None]:
     """保护几何、扩展数据和对象登记，失败时恢复或标记回滚未确认。
 
     Args:
         backend: 已绑定目标图纸的后端。
-        entities: 持有操作锁后采集的写前图元，仅用于原生事务的初始快照。
+        entities: 持有操作锁后采集的写前图元。
+        verify: DXF 恢复后复核顶层图元与语义对象。
+        blocks: 独立比对块定义表、基点和定义内图元。
 
     Yields:
         在当前图纸执行一次操作，不自动保存。
@@ -293,8 +366,27 @@ def drawing_transaction(
     transaction_token = None
     active = {name: getattr(backend, name, None) for name in
               ("active_layer", "active_textstyle", "active_dimstyle", "_environment_revision")}
+    try:
+        before_blocks = _block_table(backend) if blocks else None
+        if acad or verify:
+            before_state = _transaction_state(backend, entities)
+    except Exception as exc:
+        if not blocks:
+            raise
+        if acad:
+            # 此时尚未调用 _begin_undo 或向图纸派发写入，无需撤销或封锁会话。
+            raise CadMcpError(
+                "建块前无法完整读取块定义或图元，未执行写入",
+                code="SEMANTIC_TRANSACTION_REQUIRED",
+                hint="请核对原生块内图元类型、几何及颜色是否可读，当前会话仍可使用",
+                details={"write_result_unknown": False, "rollback_status": "not_started"},
+            ) from exc
+        backend._semantic_write_blocked = True
+        error = CadMcpError("无法核实建块前的块定义或图元，已阻止写入", code="EXECUTION_UNKNOWN",
+                            hint="保留当前图纸，人工核对后重启 MCP", details={"write_result_unknown": True})
+        error.rollback_status = "failed_or_unverified"
+        raise error from exc
     if acad:
-        before_state = _transaction_state(backend, entities)
         started = backend._begin_undo()
         if not started:
             raise semantic_error("无法为语义操作建立独立撤销组，未执行写入", "SEMANTIC_TRANSACTION_REQUIRED")
@@ -307,6 +399,9 @@ def drawing_transaction(
             # A guaranteed change in this undo group prevents U on an empty
             # group from accidentally undoing the preceding successful command.
             marker = backend.doc.Dictionaries.Add(marker_name)
+            if marker is None or _acad_named_item(backend.doc.Dictionaries, marker_name) is None:
+                marker = None
+                raise RuntimeError("无法核实撤销标记，已停止写入")
         transaction_token = TRANSACTION_BACKEND.set(backend)
         yield
         if acad:
@@ -329,6 +424,8 @@ def drawing_transaction(
                     dictionaries = backend.doc.Dictionaries
                     marker_gone = _acad_named_item(dictionaries, marker_name) is None
                     rolled_back = marker_gone and _transaction_state(backend) == before_state
+                    if blocks:
+                        rolled_back = _block_table(backend) == before_blocks and rolled_back
                 except Exception:
                     rolled_back = False
                 probes = [getattr(backend, "_layout_rollback_probe", None),
@@ -348,6 +445,10 @@ def drawing_transaction(
                 backend.msp = backend.doc.modelspace()
                 for name, value in active.items():
                     setattr(backend, name, value)
+                if verify and _transaction_state(backend) != before_state:
+                    raise RuntimeError("图元或对象表恢复不完整")
+                if blocks and _block_table(backend) != before_blocks:
+                    raise RuntimeError("块定义表恢复不完整")
                 exc.rollback_status = "succeeded"
             except Exception:
                 exc.rollback_status = "failed_or_unverified"
@@ -437,7 +538,9 @@ def protect_tool(fn, *, read_only, settings, backend):
 
     @wraps(fn)
     def guarded(params):
-        if settings().semantic_policy == "legacy" and name not in TOPOLOGY_TOOLS | {"cad_register_semantic_object"}:
+        ordinary = name == "cad_make_block" and not params.annotative
+        derived = name == "cad_mirror_entity" or ordinary
+        if not derived and settings().semantic_policy == "legacy" and name not in TOPOLOGY_TOOLS | {"cad_register_semantic_object"}:
             return fn(params)
         raw = backend()
         raw = getattr(raw, "_b", raw)
@@ -457,7 +560,7 @@ def protect_tool(fn, *, read_only, settings, backend):
                 # Read and validate below while holding the same operation lock.
             else:
                 selected = []
-            if name in CREATE_TOOLS - TOPOLOGY_TOOLS and binding is None and not (preview and name == "cad_apply_dwt_profile"):
+            if not derived and name in CREATE_TOOLS - TOPOLOGY_TOOLS and binding is None and not (preview and name == "cad_apply_dwt_profile"):
                 raise semantic_error("严格模式禁止创建没有工程归属和图元作用的图元")
             # Preview is read-only, but must still have valid binding when supplied.
             if getattr(params, "dry_run", False) is True:
@@ -474,6 +577,19 @@ def protect_tool(fn, *, read_only, settings, backend):
                 acquired = True
                 raw._wait_operation_ready()
             before = drawing_entities(raw)
+            if derived:
+                selected = [str(int(h)) for h in (params.handles if ordinary else [params.handle])]
+                if len(set(selected)) != len(selected):
+                    raise semantic_error("源图元重复", "INVALID_ARGUMENT")
+                if any(h not in before for h in selected):
+                    raise semantic_error("源图元不存在", "NOT_FOUND")
+                sources = [before[h] for h in selected]
+                if binding is None:
+                    binding = _inherit(raw, sources)
+                preserved = {h: (raw._entity_state_hash(e), entity_metadata(raw, e))
+                             for h, e in before.items() if not ordinary or h not in selected}
+                previous_ids = {data["entity_uid"] for e in before.values()
+                                if (data := entity_metadata(raw, e)) and data.get("entity_uid")}
             if name in TOPOLOGY_TOOLS:
                 for handle in selected:
                     if handle not in before:
@@ -503,7 +619,7 @@ def protect_tool(fn, *, read_only, settings, backend):
             local = (type(target) in (ezdxf.entities.Line, ezdxf.entities.Circle)
                      and target.dxf.owner == raw.msp.layout_key)
             transaction = (_transform_transaction(raw, target, before) if local
-                           else drawing_transaction(raw, entities=before))
+                           else drawing_transaction(raw, entities=before, verify=derived, blocks=ordinary))
             with transaction:
                 result = fn(params)
                 try:
@@ -518,6 +634,8 @@ def protect_tool(fn, *, read_only, settings, backend):
                         raise semantic_error("单图元变换意外改变了图元集合", "SEMANTIC_VERIFY_FAILED")
                     return result
                 new_handles = _created_handles(name, payload, before, after)
+                if derived and (len(new_handles) != 1 or set(after) - set(new_handles) != set(preserved)):
+                    raise semantic_error("派生图元增删集合不符", "SEMANTIC_VERIFY_FAILED")
                 if name in CREATE_TOOLS and binding is not None:
                     operation = CadOperation(
                         kind=name, semantic_id=binding.object_id, role=binding.role,
@@ -531,6 +649,15 @@ def protect_tool(fn, *, read_only, settings, backend):
                         metadata["materialized_hash"] = raw._entity_state_hash(after[handle])
                         raw.set_entity_metadata(handle, metadata)
                         _verify_metadata(raw, handle, metadata, after[handle])
+                        if derived:
+                            if metadata["entity_uid"] in previous_ids:
+                                raise semantic_error("派生身份重复", "SEMANTIC_VERIFY_FAILED")
+                            current = drawing_entities(raw)
+                            if (set(current) != set(after)
+                                    or raw._entity_state_hash(current[handle]) != metadata["materialized_hash"]
+                                    or any((raw._entity_state_hash(current[h]), entity_metadata(raw, current[h])) != state
+                                           for h, state in preserved.items())):
+                                raise semantic_error("写入身份后图元或元数据不符", "SEMANTIC_VERIFY_FAILED")
                     if name in TOPOLOGY_TOOLS:
                         for handle, data in source_metadata.items():
                             if data and handle in after:
@@ -552,14 +679,17 @@ def protect_tool(fn, *, read_only, settings, backend):
                             raise semantic_error(f"操作产生未绑定身份的新图元 {handle}", "SEMANTIC_VERIFY_FAILED")
                 return result
         except Exception as exc:
-            if getattr(exc, "rollback_status", None) == "failed_or_unverified":
+            status = getattr(exc, "rollback_status", "not_started")
+            if status == "failed_or_unverified":
                 raw._semantic_write_blocked = True
-            if isinstance(exc, _FailedResult):
-                payload = json.loads(exc.result)
-                status = getattr(exc, "rollback_status", "not_started")
+            unknown_block = ordinary and acquired and status == "failed_or_unverified"
+            if isinstance(exc, _FailedResult) or unknown_block:
+                payload = json.loads(exc.result if isinstance(exc, _FailedResult) else failure_json(exc, name))
                 payload["semantic_rollback_status"] = status
                 detail = payload.setdefault("error_detail", {})
                 detail.setdefault("details", {})["rollback_status"] = status
+                if unknown_block:
+                    detail["details"]["write_result_unknown"] = True
                 if status == "succeeded" and detail.get("code") == "EXECUTION_UNKNOWN":
                     detail.update(code="OPERATION_ROLLED_BACK", retryable=False, hint="本次操作已核对并撤销，未保存")
                     detail["details"]["write_result_unknown"] = False

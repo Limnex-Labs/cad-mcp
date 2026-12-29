@@ -6,6 +6,10 @@ from pathlib import Path
 import re
 
 import pytest
+
+if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
+    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
+
 from pydantic import ValidationError
 import win32com.client
 
@@ -15,8 +19,6 @@ from cad_mcp.drawing.fillet import KINDS, _model_entities, _snapshot
 
 
 pytestmark = pytest.mark.acad
-if os.environ.get("CAD_MCP_RUN_ACAD_INTEGRATION") != "1":
-    pytest.skip("requires authorization and an already running AutoCAD", allow_module_level=True)
 
 
 @pytest.fixture(scope="module")

@@ -152,6 +152,7 @@ class DxfSessionMixin:
         for name, color in LAYER_COLORS.items():
             if name not in doc.layers:
                 doc.layers.add(name, color=color)
+        doc.header["$CLAYER"] = LAYER_WALL
         # Prepare and persist the new drawing before changing the active session.
         self._save_verified(doc, path, overwrite=False)
         self._stash_drawing()

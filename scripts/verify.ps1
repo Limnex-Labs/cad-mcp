@@ -26,8 +26,11 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 Push-Location $repoRoot
 try {
     uv sync --locked --dev
+    if ($LASTEXITCODE -ne 0) { throw "uv sync --locked --dev 失败 ($LASTEXITCODE)" }
     uv run pytest -m 'not acad'
+    if ($LASTEXITCODE -ne 0) { throw "uv run pytest -m 'not acad' 失败 ($LASTEXITCODE)" }
     uv build --wheel --out-dir $buildOutput
+    if ($LASTEXITCODE -ne 0) { throw "uv build --wheel --out-dir $buildOutput 失败 ($LASTEXITCODE)" }
 } finally {
     Pop-Location
     [Environment]::SetEnvironmentVariable('PYTHONDONTWRITEBYTECODE', $previousBytecodeSetting, 'Process')

@@ -2,7 +2,6 @@
 
 import ezdxf
 import hashlib
-import io
 from typing import Any, Dict, List, Optional
 from cad_mcp.core.registry import (
     ManagedEntityRecord,
@@ -50,13 +49,23 @@ class DxfMetadataMixin:
             "type": kind,
             "layer": str(getattr(entity.dxf, "layer", "0")),
         }
+        if kind in {"LINE", "POLYLINE", "LWPOLYLINE", "SPLINE"}:
+            if entity.dxf.get("color", 256) != 256:
+                payload["color"] = entity.dxf.color
+            if entity.dxf.hasattr("true_color"):
+                payload["true_color"] = entity.dxf.true_color
         if kind == "LINE":
             payload.update(start=self._state_value(entity.dxf.start),
                            end=self._state_value(entity.dxf.end))
         elif kind == "LWPOLYLINE":
             payload.update(points=self._state_value(list(entity.get_points("xyseb"))),
                            closed=bool(entity.closed))
-        elif kind in {"POLYLINE", "SPLINE"}:
+        elif kind == "SPLINE":
+            payload.update(fit_points=[list(pt) for pt in entity.fit_points],
+                           control_points=[list(pt) for pt in entity.control_points],
+                           weights=list(entity.weights), knots=list(entity.knots),
+                           degree=int(entity.dxf.degree), flags=int(entity.dxf.flags))
+        elif kind == "POLYLINE":
             payload["points"] = self._state_value(
                 [vertex.dxf.location for vertex in getattr(entity, "vertices", [])])
             payload["closed"] = bool(getattr(entity, "is_closed", False))
@@ -78,7 +87,7 @@ class DxfMetadataMixin:
             payload.update(text=str(entity.text),
                            insert=self._state_value(entity.dxf.insert),
                            height=float(entity.dxf.char_height),
-                           width=float(getattr(entity.dxf, "width", 0.0)),
+                           width=float(entity.dxf.get("width") or 0.0),
                            rotation=float(getattr(entity.dxf, "rotation", 0.0)),
                            style=str(getattr(entity.dxf, "style", "Standard")))
         elif kind == "INSERT":
@@ -106,27 +115,23 @@ class DxfMetadataMixin:
         entity = self._lookup_entity(handle)
         if entity is None:
             raise ValueError(f"未找到句柄为 {handle} 的图元")
+        return self._read_metadata(entity)
+
+    def _read_metadata(self, entity: Any) -> dict[str, Any] | None:
+        if not entity.has_xdata(XDATA_APP_NAME):
+            return None
         try:
             tags = entity.get_xdata(XDATA_APP_NAME)
-        except (ezdxf.DXFValueError, ValueError):
-            return None
-        chunks = [tag.value for tag in tags if tag.code == 1000]
-        return unpack_metadata(chunks) if chunks else None
+            return unpack_metadata([tag.value for tag in tags if tag.code == 1000])
+        except (ezdxf.DXFValueError, TypeError, ValueError):
+            raise ValueError(f"图元 {self._handle_str(entity.dxf.handle)} 的 XData 损坏") from None
 
     def list_managed_entities(self) -> List[ManagedEntityRecord]:
         self._check_doc()
         records: List[ManagedEntityRecord] = []
         for entity in self.msp:
-            try:
-                tags = entity.get_xdata(XDATA_APP_NAME)
-            except (ezdxf.DXFValueError, ValueError):
-                continue
-            chunks = [tag.value for tag in tags if tag.code == 1000]
-            if not chunks:
-                continue
-            try:
-                metadata = unpack_metadata(chunks)
-            except (ValueError, TypeError):
+            metadata = self._read_metadata(entity)
+            if metadata is None:
                 continue
             current_state_hash = self._entity_state_hash(entity)
             materialized_hash = metadata.get("materialized_hash")
@@ -161,18 +166,6 @@ class DxfMetadataMixin:
         self._check_doc()
         if TRANSACTION_BACKEND.get() is self:
             return execute_reconciled_plan(self, plan, policy)
-        snapshot = io.StringIO()
-        self.doc.write(snapshot)
-        active_layer = self.active_layer
-        active_textstyle = self.active_textstyle
-        active_dimstyle = self.active_dimstyle
-        try:
+        from cad_mcp.core.semantics import drawing_transaction
+        with drawing_transaction(self):
             return execute_reconciled_plan(self, plan, policy)
-        except Exception:
-            snapshot.seek(0)
-            self.doc = ezdxf.read(snapshot)
-            self.msp = self.doc.modelspace()
-            self.active_layer = active_layer
-            self.active_textstyle = active_textstyle
-            self.active_dimstyle = active_dimstyle
-            raise

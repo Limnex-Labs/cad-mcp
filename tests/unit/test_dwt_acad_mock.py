@@ -886,3 +886,34 @@ def test_mocked_cross_database_block_import_hash_and_unit_checks(monkeypatch, tm
     assert result["source_hash"] == cad_dwt_acad.sha256_file(source_path)
     assert result["source_unchanged"] is True
     assert result["verified"] is True
+
+
+def test_aud015_016_017_018_088_native(tmp_path):
+    backend = AcadBackend(tmp_path)
+    backend._check_doc = lambda: None
+    backend.list_layers_detailed = lambda: {"layers": [dict(name="X", is_current=None, entity_count=1)]}
+    backend._entities_on_layer = lambda _: pytest.fail("migration")
+    for dry in (True, False):
+        with pytest.raises(ValueError):
+            backend.delete_layer(["x", "X"], dry_run=dry)
+        result = backend.delete_layer(["X"], dry_run=dry, allow_nonempty=True, require_empty=False)
+        assert result["results"][0]["status"] == "skipped"
+
+    class Block:
+        @property
+        def Count(self):
+            raise RuntimeError("unknown")
+
+    layout = SimpleNamespace(Name="A", Block=Block(), ModelType=False)
+    backend.doc = SimpleNamespace(
+        Layouts=Collection([layout, SimpleNamespace(Name="B", Block=Collection([]))])
+    )
+    backend._matching_page_setup_name = lambda _: None
+    for dry in (True, False):
+        assert backend.delete_layout(["A"], dry_run=dry)["results"][0]["status"] == "skipped"
+    vp = SimpleNamespace(EntityName="AcDbViewport", Number=2)
+    layout.Block = Collection([vp])
+    assert backend.delete_layout(["A"])["results"][0]["status"] == "skipped"
+    vp.Number = 1
+    rows = backend.delete_layout(["A", "a", "B"])["results"]
+    assert [r["status"] for r in rows] == ["would_delete", "skipped", "skipped"]

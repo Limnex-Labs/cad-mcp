@@ -412,9 +412,13 @@ class _Record:
 class _Circle:
     EntityName = "AcDbCircle"
     Layer = "0"
+    Normal = (0, 0, 1)
+    Thickness = 0
 
     def __init__(self, handle, cx, cy, radius):
         self.Handle = format(handle, "X")
+        self.Color = 256
+        self.TrueColor = SimpleNamespace(ColorMethod=192, Red=0, Green=0, Blue=0)
         self.Center, self.Radius = (cx, cy, 0), radius
         self.metadata = None
 
@@ -764,3 +768,822 @@ def test_template_anchor_text_is_bound_during_strict_creation(strict, monkeypatc
     from cad_mcp.core.semantics import entity_metadata
     metadata = entity_metadata(strict, entity)
     assert metadata["project_id"] == "P1" and metadata["role"] == "图框标题"
+
+
+class _AuditBlocks(_Collection):
+    def Add(self, point, name):
+        block = _Collection()
+        block.Origin, block.Name = tuple(point), name
+        self.items[name] = block
+        return block
+
+
+class _AuditAcad(_AcadDouble):
+    make_block = AcadBackend.make_block
+    _batch_sources = AcadBackend._batch_sources
+    mirror_entity = AcadBackend.mirror_entity
+
+    def __init__(self):
+        super().__init__()
+        self.doc.Blocks = _AuditBlocks()
+        self.doc.CopyObjects = self._copy
+        self.msp.InsertBlock = self._insert
+        self.fault = None
+        self.active_layer = "0"
+
+    @property
+    def msp(self):
+        return self.doc.Layouts.Item(0).Block
+
+    def _find(self, handle):
+        return self.msp.items.get(str(int(handle)))
+
+    def _block_exists(self, name):
+        return name in self.doc.Blocks.items
+
+    @staticmethod
+    def _copy(objects, block):
+        for item in objects:
+            clone = copy.copy(item)
+            block.items[item.Handle] = clone
+
+    def _insert(self, point, name, sx, sy, sz, angle):
+        if self.fault == "insert":
+            raise RuntimeError("insert")
+        ref = _Circle(300, 0, 0, 0)
+        ref.EntityName, ref.Name = "AcDbBlockReference", name
+        ref.InsertionPoint = tuple(point)
+        ref.XScaleFactor, ref.YScaleFactor, ref.ZScaleFactor, ref.Rotation = sx, sy, sz, angle
+        self.msp.items["300"] = ref
+        return ref
+
+    def seed(self):
+        line = _Circle(100, 0, 0, 1)
+        line.EntityName = "AcDbLine"
+        line.StartPoint, line.EndPoint = (11, 5, 0), (12, 7, 0)
+
+        def reflect(first, second):
+            assert first[0] == second[0] == 10
+            clone = copy.copy(line)
+            clone.Handle = "12C"
+            clone.StartPoint, clone.EndPoint = (9, 5, 0), (8, 7, 0)
+            self.msp.items["300"] = clone
+            return clone
+
+        def remove(key):
+            if self.fault == "delete" and key == "101":
+                raise RuntimeError("delete")
+            del self.msp.items[key]
+
+        line.Mirror = reflect
+        self.msp.items = {"100": line, "101": _Circle(101, 14, 8, 2), "102": _Circle(102, 2, 2, 1)}
+        for key, item in self.msp.items.items():
+            item.Delete = lambda k=key: remove(k)
+        return list(self.msp.items)
+
+    def _rollback_undo(self, started):
+        blocks = self.doc.Blocks
+        ok = super()._rollback_undo(started)
+        if self.fault == "orphan":
+            self.doc.Blocks = blocks
+        return ok
+
+
+def _audit_state(cad):
+    """Read fixture geometry directly, independently of both production fingerprints."""
+    from cad_mcp.core.semantics import _transaction_state, entity_metadata
+
+    def dxf_item(e):
+        attrs = e.dxf
+        if e.dxftype() == "LINE":
+            shape = (tuple(attrs.start), tuple(attrs.end), attrs.thickness)
+        elif e.dxftype() == "CIRCLE":
+            shape = (tuple(attrs.center), attrs.radius, attrs.thickness)
+        elif e.dxftype() == "LWPOLYLINE":
+            shape = (attrs.elevation, attrs.thickness, tuple(e.get_points("xyseb")), e.closed)
+        elif e.dxftype() == "POINT":
+            shape = (tuple(attrs.location), attrs.thickness)
+        elif e.dxftype() == "SOLID":
+            shape = tuple(tuple(attrs.get(f"vtx{i}")) for i in range(4))
+        elif e.dxftype() == "INSERT":
+            shape = (attrs.name, tuple(attrs.insert), attrs.rotation, attrs.xscale, attrs.yscale,
+                     attrs.zscale, tuple((a.dxf.tag, a.dxf.text) for a in e.attribs))
+        elif e.dxftype() == "ATTDEF":
+            shape = (attrs.tag, attrs.text, attrs.prompt, tuple(attrs.insert))
+        else:
+            assert e.dxftype() == "TEXT"
+            shape = (attrs.text, tuple(attrs.insert), attrs.height, attrs.rotation)
+        return e.dxftype(), attrs.handle, attrs.layer, shape, entity_metadata(cad, e)
+
+    def native_item(e):
+        if e.EntityName == "AcDbLine":
+            shape = (tuple(e.StartPoint), tuple(e.EndPoint), e.Thickness)
+        elif e.EntityName == "AcDbCircle":
+            shape = (tuple(e.Center), e.Radius, e.Thickness)
+        else:
+            assert e.EntityName == "AcDbPolyline"
+            shape = (e.Elevation, e.Thickness, tuple(e.Coordinates), e.Closed,
+                     tuple((e.GetBulge(i), e.GetWidth(i)) for i in range(len(e.Coordinates) // 2)))
+        return e.EntityName, e.Handle, e.Layer, shape, entity_metadata(cad, e)
+
+    blocks = {}
+    if isinstance(cad, CadDocument):
+        for b in cad.doc.blocks:
+            blocks[b.name] = (tuple(b.block.dxf.base_point), [dxf_item(e) for e in b])
+    else:
+        for name, b in cad.doc.Blocks.items.items():
+            blocks[name] = (tuple(b.Origin), [native_item(e) for e in b.items.values()])
+    return _transaction_state(cad), blocks
+
+
+@pytest.mark.parametrize("policy", ["legacy", "strict"])
+@pytest.mark.parametrize("gateway", [False, True])
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "case"),
+    [
+        (op, case)
+        for op in ("mirror", "block")
+        for case in ("explicit", "inherit", "missing", "unregistered", "conflict", "readback", "lost")
+    ]
+    + [("block", case) for case in ("single", "delete", "insert", "identity", "orphan")],
+)
+def test_aud005_009_matrix(strict, monkeypatch, policy, gateway, native, operation, case):
+    from cad_mcp.core import semantics
+    from cad_mcp.drawing import autocad
+    from unittest.mock import Mock
+
+    cad = _AuditAcad() if native else strict
+    monkeypatch.setattr(server, "_backend", cad)
+    monkeypatch.setattr(server, "_SETTINGS", replace(server._SETTINGS, semantic_policy=policy))
+    register()
+    register("explicit")
+    if native:
+        handles = cad.seed()
+        monkeypatch.setattr(autocad.win32com.client, "VARIANT", lambda code, data: data)
+    else:
+        handles = [
+            cad.draw_line(11, 5, 12, 7)["handle"],
+            cad.draw_circle(14, 8, 2)["handle"],
+            cad.draw_circle(2, 2, 1)["handle"],
+        ]
+    block = operation == "block"
+    selected = handles[:2] if block and case != "single" else handles[:1]
+    for h in selected:
+        data = dict(project_id="P1", semantic_id="tank-01", role="source", view_id="plan", entity_uid=h)
+        if h == selected[-1]:
+            if case == "missing":
+                continue
+            if case == "unregistered":
+                data["semantic_id"] = "unknown"
+            if case == "conflict":
+                if block:
+                    data["role"] = "different"
+                else:
+                    data["object_id"] = "explicit"
+        cad.set_entity_metadata(h, data)
+    before = _audit_state(cad)
+    before_entities = drawing_entities(cad)
+    original = {
+        h: (cad._entity_state_hash(e), semantics.entity_metadata(cad, e))
+        for h, e in before_entities.items()
+    }
+    name = "cad_make_block" if block else "cad_mirror_entity"
+    params = (
+        dict(name="PACK", handles=selected, base_x=10, base_y=5, annotative=False)
+        if block
+        else dict(handle=handles[0], x1=10, y1=0, x2=10, y2=10)
+    )
+    if case == "explicit":
+        params["semantic"] = binding("explicit", "result").model_dump()
+
+    def call():
+        if gateway:
+            return json.loads(
+                asyncio.run(
+                    server._gateway_call(
+                        server.GatewayCallParams(tool_name=name, arguments={"params": params})
+                    )
+                )
+            )
+        model = server.MakeBlockInput if block else server.MirrorEntityInput
+        return json.loads(getattr(server, name)(model(**params)))
+
+    method = "make_block" if block else "mirror_entity"
+    action = Mock(wraps=getattr(cad, method))
+    monkeypatch.setattr(cad, method, action)
+    setter = Mock(wraps=cad.set_entity_metadata)
+    monkeypatch.setattr(cad, "set_entity_metadata", setter)
+    if case in {"missing", "unregistered", "conflict"}:
+        for _ in range(2):
+            response = call()
+            assert not response["ok"], response
+            assert (
+                response["error_detail"]["code"]
+                == {
+                    "missing": "SEMANTIC_REQUIRED",
+                    "unregistered": "SEMANTIC_NOT_FOUND",
+                    "conflict": "SEMANTIC_CONFLICT",
+                }[case]
+            )
+            action.assert_not_called()
+            setter.assert_not_called()
+            assert _audit_state(cad) == before
+            selected.reverse()
+        return
+    if case in {"readback", "lost", "orphan"}:
+        monkeypatch.setattr(semantics, "_verify_metadata", Mock(side_effect=RuntimeError("readback")))
+    if case == "identity":
+        setter.side_effect = RuntimeError("identity")
+    if native:
+        cad.fault = case
+        cad.fail_rollback = case == "lost"
+    elif case in {"delete", "insert"}:
+        target = "delete_entity" if case == "delete" else "add_blockref"
+        monkeypatch.setattr(cad.msp, target, Mock(side_effect=RuntimeError(target)))
+    elif case in {"orphan", "lost"}:
+        original_read = semantics.ezdxf.read
+
+        def restore(stream):
+            doc = original_read(stream)
+            if case == "orphan":
+                doc.blocks.new("PACK", base_point=(10, 5))
+            else:
+                doc.modelspace().add_point((0, 0))
+            return doc
+
+        monkeypatch.setattr(semantics.ezdxf, "read", restore)
+    response = call()
+    if case in {"readback", "lost", "orphan", "identity", "delete", "insert"}:
+        assert not response["ok"], response
+        restored = _audit_state(cad)
+        if case in {"lost", "orphan"}:
+            if case == "orphan":
+                assert restored[0] == before[0] and set(restored[1]) == set(before[1]) | {"PACK"}
+            assert response["error_detail"]["code"] == "EXECUTION_UNKNOWN", response
+            assert cad._semantic_write_blocked and not call()["ok"]
+            assert action.call_count == 1
+            _assert_aud009_blocked(cad, monkeypatch)
+        else:
+            assert restored == before
+            assert response["error_detail"]["details"]["rollback_status"] == "succeeded", response
+        return
+    assert response["ok"], response
+    after = drawing_entities(cad)
+    added = set(after) - set(handles)
+    assert len(added) == 1
+    assert set(handles) - set(after) == (set(selected) if block else set())
+    for key in set(handles) & set(after):
+        assert (
+            cad._entity_state_hash(after[key]),
+            semantics.entity_metadata(cad, after[key]),
+        ) == original[key]
+    result = after[added.pop()]
+    meta = semantics.entity_metadata(cad, result)
+    assert meta["entity_uid"] not in handles and meta["materialized_hash"] == cad._entity_state_hash(
+        result
+    )
+    assert (meta["project_id"], meta["semantic_id"], meta["role"], meta["view_id"]) == (
+        "P1",
+        "explicit" if case == "explicit" else "tank-01",
+        "result" if case == "explicit" else "source",
+        "plan",
+    )
+    if block:
+        if native:
+            definition = cad.doc.Blocks.Item(result.Name)
+            assert result.Name == "PACK" and result.InsertionPoint == definition.Origin == (10, 5, 0)
+            assert (result.XScaleFactor, result.YScaleFactor, result.ZScaleFactor, result.Rotation) == (
+                1,
+                1,
+                1,
+                0,
+            )
+            items = list(definition.items.values())
+        else:
+            assert result.dxf.name == "PACK" and result.dxf.insert == (10, 5, 0)
+            items = list(result.virtual_entities())
+        assert len(items) == len(selected)
+        line = items[0]
+        if len(items) == 2:
+            circle = items[1]
+            assert tuple(circle.Center if native else circle.dxf.center) == pytest.approx(
+                (14, 8, 0), abs=1e-8
+            )
+            assert (circle.Radius if native else circle.dxf.radius) == pytest.approx(2, abs=1e-8)
+    else:
+        line = result
+    assert tuple(line.StartPoint if native else line.dxf.start) == pytest.approx(
+        (11 if block else 9, 5, 0), abs=1e-8
+    )
+    assert tuple(line.EndPoint if native else line.dxf.end) == pytest.approx(
+        (12 if block else 8, 7, 0), abs=1e-8
+    )
+
+
+def test_aud009_dimension_block_without_width(tmp_path):
+    from cad_mcp.core.semantics import _block_table
+
+    cad = CadDocument(tmp_path)
+    cad.new_drawing("dimension.dxf")
+    cad.draw_dimension(0, 0, 4000, 0)
+    before = _block_table(cad)
+    assert before and before == _block_table(cad)
+
+
+def _assert_aud009_blocked(cad, monkeypatch):
+    from unittest.mock import Mock
+
+    assert cad._semantic_write_blocked
+    for method, tool, params in (
+        (
+            "draw_line",
+            server.cad_draw_line,
+            server.DrawLineInput(x1=0, y1=0, x2=1, y2=2, semantic=binding()),
+        ),
+        ("save", server.cad_save_drawing, server.SaveDrawingInput()),
+        ("close_drawing", server.cad_close_drawing, server.CloseDrawingInput(save=False)),
+    ):
+        backend_call = Mock()
+        monkeypatch.setattr(cad, method, backend_call, raising=False)
+        response = json.loads(tool(params))
+        assert not response["ok"] and response["error_detail"]["code"] == "SEMANTIC_ROLLBACK_UNKNOWN"
+        backend_call.assert_not_called()
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    "fault", ["none", "elevation", "thickness", "bulge", "closed", "read", "preflight"]
+)
+def test_aud009_existing_block_evidence(strict, monkeypatch, native, fault):
+    from cad_mcp.core import semantics
+    from cad_mcp.drawing import autocad
+    from unittest.mock import Mock
+
+    cad = _AuditAcad() if native else strict
+    monkeypatch.setattr(server, "_backend", cad)
+    register()
+    if native:
+        handle = cad.seed()[0]
+        monkeypatch.setattr(autocad.win32com.client, "VARIANT", lambda code, data: data)
+        definition = cad.doc.Blocks.Add((1, 2, 0), "PREEXISTING")
+        poly = _Circle(400, 0, 0, 0)
+        poly.EntityName = "AcDbPolyline"
+        poly.Coordinates = (1, 1, 2, 3, 4, 5)
+        poly.Closed, poly.Elevation, poly.Thickness = True, 3, 1
+        poly.GetBulge = lambda i: 0.5 if i == 0 else 0
+        poly.GetWidth = lambda i: (0.25, 0.75)
+        definition.items["400"] = poly
+    else:
+        handle = cad.draw_line(11, 5, 12, 7)["handle"]
+        definition = cad.doc.blocks.new("PREEXISTING", base_point=(1, 2, 0))
+        poly = definition.add_lwpolyline(
+            [(1, 1, 0.25, 0.75, 0.5), (2, 3), (4, 5)],
+            close=True,
+            dxfattribs={"elevation": 3, "thickness": 1},
+        )
+    cad.set_entity_metadata(
+        handle,
+        dict(project_id="P1", semantic_id="tank-01", role="source", view_id="plan", entity_uid="source"),
+    )
+    before = _audit_state(cad)
+    name = "PREEXISTING"
+    assert before[1][name][1][0][3][0] == 3
+
+    def alter(doc):
+        item = doc.Blocks.Item(name).Item(0) if native else doc.blocks[name][0]
+        target = item if native else item.dxf
+        if fault in {"read", "preflight"}:
+            original = type(target).__getattribute__
+
+            def read(self, key):
+                if self is target and key.lower() == "elevation":
+                    raise OSError("geometry read failed")
+                return original(self, key)
+
+            monkeypatch.setattr(type(target), "__getattribute__", read)
+        elif fault in {"elevation", "thickness"}:
+            setattr(target, fault.title() if native else fault, 9)
+        elif fault == "closed":
+            setattr(item, "Closed" if native else "closed", False)
+        elif fault == "bulge":
+            if native:
+                item.GetBulge = lambda i: 0
+            else:
+                item[0] = (1, 1, 0.25, 0.75, 0)
+
+    original_verify = semantics._verify_metadata
+    if fault == "preflight":
+        alter(cad.doc)
+    elif native:
+        undo = cad._rollback_undo
+
+        def restore(started):
+            result = undo(started)
+            alter(cad.doc)
+            return result
+
+        monkeypatch.setattr(cad, "_rollback_undo", restore)
+    else:
+        load = semantics.ezdxf.read
+
+        def restore(stream):
+            doc = load(stream)
+            alter(doc)
+            return doc
+
+        monkeypatch.setattr(semantics.ezdxf, "read", restore)
+    verify = Mock(side_effect=RuntimeError("identity readback"))
+    monkeypatch.setattr(semantics, "_verify_metadata", verify)
+    result = json.loads(
+        server.cad_make_block(server.MakeBlockInput(name="OTHER", handles=[handle], base_x=10, base_y=5))
+    )
+    assert not result["ok"] and verify.call_count == int(fault != "preflight"), result
+    status = result["error_detail"]["details"]["rollback_status"]
+    if fault == "none":
+        assert status == "succeeded" and _audit_state(cad) == before
+        assert not getattr(cad, "_semantic_write_blocked", False)
+        return
+    if native and fault == "preflight":
+        assert result["error_detail"]["code"] == "SEMANTIC_TRANSACTION_REQUIRED"
+        assert result["error_detail"]["details"]["write_result_unknown"] is False
+        assert status == "not_started" and cad.rollbacks == 0
+        monkeypatch.setattr(semantics, "_verify_metadata", original_verify)
+        _assert_aud009_usable(cad, monkeypatch)
+        return
+    if fault not in {"read", "preflight"}:
+        after = _audit_state(cad)
+        assert after[0] == before[0]
+        assert set(after[1]) == set(before[1]) and after[1][name][0] == before[1][name][0]
+        assert after[1][name][1] != before[1][name][1]
+        if fault == "elevation":
+            assert after[1][name][1][0][3][0] == 9
+    assert status != "succeeded" and result["error_detail"]["code"] == "EXECUTION_UNKNOWN"
+    _assert_aud009_blocked(cad, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "position",
+        "rotation",
+        "zscale",
+        "text",
+        "tag",
+        "prompt",
+        "attribute",
+        "base_point",
+    ],
+)
+def test_aud009_nested_content_loss(strict, monkeypatch, field):
+    from cad_mcp.core import semantics
+    from unittest.mock import Mock
+
+    register()
+    source = strict.draw_line(0, 0, 10, 10)["handle"]
+    strict.set_entity_metadata(source, dict(project_id="P1", semantic_id="tank-01", role="source"))
+    nested = strict.doc.blocks.new("NESTED")
+    nested.add_attdef("TAG", (1, 2), "label", dxfattribs={"prompt": "prompt"})
+    original = strict.doc.blocks.new("OUTER", base_point=(1, 2, 3))
+    original.add_text("old", dxfattribs={"insert": (2, 3), "height": 2})
+    original.add_blockref("NESTED", (4, 5, 6)).add_attrib("TAG", "old", (2, 3))
+    before = _audit_state(strict)
+    load = semantics.ezdxf.read
+
+    def restore(stream):
+        doc = load(stream)
+        outer = doc.blocks["OUTER"]
+        text, ref = outer
+        if field == "position":
+            ref.dxf.insert = (4, 5, 7)
+        elif field in {"rotation", "zscale"}:
+            setattr(ref.dxf, field, 3)
+        elif field == "text":
+            text.dxf.text = "new"
+        elif field in {"tag", "prompt"}:
+            setattr(doc.blocks["NESTED"][0].dxf, field, "new")
+        elif field == "attribute":
+            ref.attribs[0].dxf.text = "new"
+        else:
+            outer.block.dxf.base_point = (1, 2, 4)
+        return doc
+
+    monkeypatch.setattr(semantics.ezdxf, "read", restore)
+    verify = Mock(side_effect=RuntimeError("identity readback"))
+    monkeypatch.setattr(semantics, "_verify_metadata", verify)
+    response = json.loads(server.cad_make_block(server.MakeBlockInput(name="PACK", handles=[source])))
+    verify.assert_called_once()
+    after = _audit_state(strict)
+    assert after[0] == before[0] and after[1].keys() == before[1].keys()
+    changed = "NESTED" if field in {"tag", "prompt"} else "OUTER"
+    assert after[1][changed] != before[1][changed]
+    assert response["error_detail"]["code"] == "EXECUTION_UNKNOWN"
+    assert response["error_detail"]["details"]["rollback_status"] == "failed_or_unverified"
+    _assert_aud009_blocked(strict, monkeypatch)
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "incomplete", "unsupported"])
+def test_aud009_native_unproven_geometry(strict, monkeypatch, fault):
+    from cad_mcp.core import semantics
+    from cad_mcp.drawing import autocad
+    from unittest.mock import Mock
+
+    cad = _AuditAcad()
+    monkeypatch.setattr(server, "_backend", cad)
+    register()
+    monkeypatch.setattr(autocad.win32com.client, "VARIANT", lambda code, data: data)
+    source = cad.seed()[0]
+    cad.set_entity_metadata(source, dict(project_id="P1", semantic_id="tank-01", role="source"))
+    definition = cad.doc.Blocks.Add((1, 2, 3), "PREEXISTING")
+    definition.items["400"] = copy.copy(cad.msp.Item(0))
+    definition.items["400"].Handle = "190"
+    before = _audit_state(cad)
+    undo = cad._rollback_undo
+
+    def restore(started):
+        result = undo(started)
+        entity = cad.doc.Blocks.Item("PREEXISTING").Item(0)
+        if fault == "unreadable":
+            del entity.EndPoint
+        elif fault == "incomplete":
+            entity.EndPoint = (1, 2)
+        else:
+            entity.EntityName = "AcDbUnknown"
+        return result
+
+    monkeypatch.setattr(cad, "_rollback_undo", restore)
+    verify = Mock(side_effect=RuntimeError("identity readback"))
+    monkeypatch.setattr(semantics, "_verify_metadata", verify)
+    response = json.loads(server.cad_make_block(server.MakeBlockInput(name="PACK", handles=[source])))
+    verify.assert_called_once()
+    assert cad.rollbacks == 1 and semantics._transaction_state(cad) == before[0]
+    assert response["error_detail"]["code"] == "EXECUTION_UNKNOWN"
+    assert response["error_detail"]["details"]["rollback_status"] == "failed_or_unverified"
+    _assert_aud009_blocked(cad, monkeypatch)
+
+
+def _assert_aud009_usable(cad, monkeypatch):
+    from unittest.mock import Mock
+
+    def draw_line(x1, y1, x2, y2, layer):
+        line = _Circle(500, 0, 0, 1)
+        line.EntityName, line.Layer = "AcDbLine", layer or "0"
+        line.StartPoint, line.EndPoint = (x1, y1, 0), (x2, y2, 0)
+        cad.msp.items["500"] = line
+        return {"handle": "500"}
+
+    assert not getattr(cad, "_semantic_write_blocked", False)
+    for method, tool, params in (
+        ("draw_line", server.cad_draw_line, server.DrawLineInput(x1=0, y1=0, x2=1, y2=2, semantic=binding())),
+        ("save", server.cad_save_drawing, server.SaveDrawingInput()),
+        ("close_drawing", server.cad_close_drawing, server.CloseDrawingInput(save=False)),
+    ):
+        action = Mock(side_effect=draw_line) if method == "draw_line" else Mock(return_value="ok")
+        monkeypatch.setattr(cad, method, action, raising=False)
+        response = json.loads(tool(params))
+        assert response["ok"], response
+        action.assert_called_once()
+
+
+class _AuditHatch(_Circle):
+    def GetLoopAt(self, index):
+        assert index == 0
+        return self.boundary
+
+
+def _aud009_native_block(monkeypatch, kind):
+    from cad_mcp.drawing import autocad
+
+    cad = _AuditAcad()
+    monkeypatch.setattr(server, "_backend", cad)
+    register()
+    monkeypatch.setattr(autocad.win32com.client, "VARIANT", lambda code, data: data)
+    source = cad.seed()[0]
+    cad.set_entity_metadata(source, dict(project_id="P1", semantic_id="tank-01", role="source"))
+    definition = cad.doc.Blocks.Add((1, 2, 3), "PREEXISTING")
+    item = (_AuditHatch if kind == "AcDbHatch" else _Circle)(400, 0, 0, 2)
+    definition.items["400"] = item
+    item.EntityName = kind
+    item.Color = 1
+    item.TrueColor = SimpleNamespace(ColorMethod=194, Red=12, Green=23, Blue=34)
+    if kind == "AcDbLine":
+        item.StartPoint, item.EndPoint = (0, 0, 0), (1, 1, 0)
+    elif kind == "AcDbPolyline":
+        item.Coordinates = (1, 1, 2, 3, 4, 5)
+        item.Closed, item.Elevation, item.Thickness = True, 3, 1
+        item.GetBulge = lambda i: 0.5 if i == 0 else 0
+        item.GetWidth = lambda i: (0.25, 0.75)
+    elif kind == "AcDbHatch":
+        item.HatchObjectType, item.HatchStyle = 0, 1
+        item.PatternName, item.PatternType, item.PatternAngle, item.PatternScale = "ANSI31", 1, 0.1, 2
+        item.Elevation, item.Origin, item.AssociativeHatch = 3, (1, 2), True
+        item.NumberOfLoops = 1
+        item.boundary = _Circle(401, 0, 0, 2)
+        item.Area = 12.5
+    elif kind == "AcDbSpline":
+        item.Degree, item.Closed, item.IsPeriodic, item.IsRational = 2, False, False, True
+        item.ControlPoints = (0, 0, 0, 1, 2, 0, 3, 1, 0)
+        item.NumberOfControlPoints, item.NumberOfFitPoints = 3, 0
+        item.Knots, item.Weights = (0, 0, 0, 1, 1, 1), (1, 2, 1)
+    elif kind in ("AcDbRay", "AcDbXline"):
+        item.BasePoint, item.DirectionVector = (1, 2, 3), (1, 0, 0)
+    elif kind.endswith("Dimension"):
+        item.TextPosition, item.TextOverride, item.TextRotation = (1, 2, 0), "<>", 0
+        item.Measurement, item.Rotation, item.StyleName = 4, 0.5, "Standard"
+        item.TextHeight, item.ScaleFactor = 1, 2
+        item.TextColor, item.DimensionLineColor = 256, 256
+        item.ExtLine1Point, item.ExtLine2Point = (0, 0, 0), (4, 0, 0)
+        item.ExtLine1StartPoint, item.ExtLine2StartPoint = (0, 0, 0), (1, 1, 0)
+        item.ExtLine1EndPoint, item.ExtLine2EndPoint = (0, 1, 0), (2, 1, 0)
+        item.GetBoundingBox = lambda: ((0, 0, 0), (4, 3, 0))
+    elif kind == "AcDbMline":
+        item.Coordinates = (1, 2, 0, 4, 5, 0)
+        item.MLineScale, item.StyleName, item.Justification = 2, "Standard", 0
+    return cad, item, server.MakeBlockInput(name="PACK", handles=[source], base_x=10, base_y=5)
+
+
+def _aud009_failed_readback(cad, monkeypatch, alter):
+    from unittest.mock import Mock
+
+    # 保留真实的身份核验，仅让新参照写入后读不到身份。
+    original = cad.set_entity_metadata
+    setter = Mock(side_effect=lambda handle, data: None if handle == "300" else original(handle, data))
+    monkeypatch.setattr(cad, "set_entity_metadata", setter)
+    undo = cad._rollback_undo
+
+    def restore(started):
+        result = undo(started)
+        alter(cad.doc.Blocks.Item("PREEXISTING").Item(0))
+        return result
+
+    monkeypatch.setattr(cad, "_rollback_undo", restore)
+    return setter
+
+
+@pytest.mark.parametrize("kind", ["AcDbLine", "AcDbPolyline"])
+@pytest.mark.parametrize("fault", [
+    "none", "aci", "Red", "Green", "Blue", "method", "by_layer", "by_block",
+    "missing_Color", "missing_TrueColor", "missing_ColorMethod", "missing_Red", "missing_Green", "missing_Blue",
+])
+def test_aud009_native_color(strict, monkeypatch, kind, fault):
+    cad, item, params = _aud009_native_block(monkeypatch, kind)
+    if fault == "by_layer":
+        item.Color, item.TrueColor.ColorMethod = 256, 192
+    elif fault == "by_block":
+        item.Color, item.TrueColor.ColorMethod = 0, 193
+    elif fault == "aci":
+        item.TrueColor.ColorMethod = 195
+
+    def color(obj):
+        rgb = obj.TrueColor
+        return obj.Color, rgb.ColorMethod, rgb.Red, rgb.Green, rgb.Blue
+
+    before = color(item)
+    assert before[2:] == (12, 23, 34)
+
+    def alter(obj):
+        if fault.startswith("missing_"):
+            attr = fault.removeprefix("missing_")
+            delattr(obj if attr in ("Color", "TrueColor") else obj.TrueColor, attr)
+        elif fault == "aci":
+            obj.Color = 6
+        elif fault in ("by_layer", "by_block"):
+            obj.Color, obj.TrueColor.ColorMethod = (0, 193) if fault == "by_layer" else (256, 192)
+        elif fault == "method":
+            obj.TrueColor.ColorMethod = 195
+        elif fault != "none":
+            setattr(obj.TrueColor, fault, 201)
+
+    setter = _aud009_failed_readback(cad, monkeypatch, alter)
+    result = json.loads(server.cad_make_block(params))
+    setter.assert_called_once()
+    assert cad.rollbacks == 1 and not result["ok"]
+    restored = cad.doc.Blocks.Item("PREEXISTING").Item(0)
+    detail = result["error_detail"]
+    if fault == "none":
+        assert color(restored) == before
+        assert detail["code"] == "SEMANTIC_VERIFY_FAILED"
+        assert detail["details"]["rollback_status"] == "succeeded"
+        _assert_aud009_usable(cad, monkeypatch)
+        return
+    if fault.startswith("missing_"):
+        with pytest.raises(AttributeError):
+            color(restored)
+    else:
+        assert color(restored) != before
+        if fault == "aci":
+            assert (before[0], restored.Color) == (1, 6)
+        if fault == "Red":
+            assert (before[2], restored.TrueColor.Red) == (12, 201)
+    assert detail["code"] == "EXECUTION_UNKNOWN", result
+    assert detail["details"]["rollback_status"] == "failed_or_unverified"
+    assert detail["details"]["write_result_unknown"] is True
+    _assert_aud009_blocked(cad, monkeypatch)
+
+
+@pytest.mark.parametrize("kind,field,new", [
+    ("AcDbHatch", "PatternAngle", 1.5),
+    ("AcDbSpline", "ControlPoints", (0, 0, 0, 1, 5, 0, 3, 1, 0)),
+    ("AcDbRotatedDimension", "TextPosition", (2, 3, 0)),
+    ("AcDbAlignedDimension", "ExtLine1Point", (1, 2, 0)),
+    ("AcDbMline", "MLineScale", 4),
+    ("AcDbRadialDimension", "Measurement", 6),
+    ("AcDbDiametricDimension", "TextOverride", "new"),
+    ("AcDb2LineAngularDimension", "ExtLine1StartPoint", (0, 2, 0)),
+    ("AcDb3PointAngularDimension", "ExtLine2EndPoint", (1, 3, 0)),
+    ("AcDbRay", "BasePoint", (3, 4, 5)),
+    ("AcDbXline", "DirectionVector", (0, 1, 0)),
+])
+@pytest.mark.parametrize("fault", ["success", "geometry", "color", "none"])
+def test_aud009_native_common_block(strict, monkeypatch, kind, field, new, fault):
+    cad, item, params = _aud009_native_block(monkeypatch, kind)
+    initial = getattr(item, field)
+    starts = cad.starts
+    if fault == "success":
+        result = json.loads(server.cad_make_block(params))
+        assert result["ok"], result
+        assert cad.starts == starts + 1 and cad.rollbacks == 0
+        assert cad.msp.items["300"].Name == "PACK"
+        assert cad.msp.items["300"].metadata["semantic_id"] == "tank-01"
+        assert "100" not in cad.msp.items
+        assert getattr(cad.doc.Blocks.Item("PREEXISTING").Item(0), field) == initial
+        return
+
+    def alter(obj):
+        if fault == "geometry":
+            setattr(obj, field, new)
+        elif fault == "color":
+            obj.TrueColor.Red = 201
+
+    setter = _aud009_failed_readback(cad, monkeypatch, alter)
+    result = json.loads(server.cad_make_block(params))
+    setter.assert_called_once()
+    assert cad.rollbacks == 1 and not result["ok"]
+    restored = cad.doc.Blocks.Item("PREEXISTING").Item(0)
+    assert getattr(restored, field) == (new if fault == "geometry" else initial)
+    assert restored.TrueColor.Red == (201 if fault == "color" else 12)
+    detail = result["error_detail"]
+    if fault == "none":
+        assert detail["details"]["rollback_status"] == "succeeded"
+        assert not getattr(cad, "_semantic_write_blocked", False)
+        return
+    assert detail["code"] == "EXECUTION_UNKNOWN"
+    assert detail["details"]["rollback_status"] == "failed_or_unverified"
+    _assert_aud009_blocked(cad, monkeypatch)
+
+
+@pytest.mark.parametrize("fault", ["unknown", "Color", "TrueColor", "Red", "EndPoint"])
+def test_aud009_native_precondition(strict, monkeypatch, fault):
+    from unittest.mock import Mock
+
+    cad, item, params = _aud009_native_block(monkeypatch, "AcDbLine")
+    if fault == "unknown":
+        item.EntityName = "AcDbUnknown"
+    else:
+        delattr(item.TrueColor if fault == "Red" else item, fault)
+    make = Mock(wraps=cad.make_block)
+    monkeypatch.setattr(cad, "make_block", make)
+    starts = cad.starts
+    result = json.loads(server.cad_make_block(params))
+    assert not result["ok"], result
+    assert (make.call_count, cad.starts - starts, cad.rollbacks) == (0, 0, 0)
+    assert list(cad.doc.Blocks.items) == ["PREEXISTING"]
+    assert cad.msp.items["100"].metadata["role"] == "source"
+    detail = result["error_detail"]
+    assert detail["code"] == "SEMANTIC_TRANSACTION_REQUIRED"
+    assert detail["details"]["write_result_unknown"] is False
+    assert detail["details"]["rollback_status"] == "not_started"
+    _assert_aud009_usable(cad, monkeypatch)
+
+
+@pytest.mark.parametrize("kind", ["AcDbHatch", "AcDbSpline"])
+@pytest.mark.parametrize("failure", ["exception", "returned"])
+def test_aud009_native_curve_rollback(strict, monkeypatch, kind, failure):
+    from unittest.mock import Mock
+
+    cad, item, params = _aud009_native_block(monkeypatch, kind)
+    hatch = kind == "AcDbHatch"
+
+    def alter(obj):
+        if hatch:
+            obj.boundary.Radius = 3
+        else:
+            obj.Weights = (1, 4, 1)
+
+    setter = _aud009_failed_readback(cad, monkeypatch, alter)
+    if failure == "exception":
+        setter.side_effect = RuntimeError("metadata failed")
+    else:
+        monkeypatch.setattr(cad, "make_block", Mock(side_effect=RuntimeError("make_block failed")))
+    result = json.loads(server.cad_make_block(params))
+    assert cad.rollbacks == 1 and not result["ok"]
+    restored = cad.doc.Blocks.Item("PREEXISTING").Item(0)
+    if hatch:
+        assert (item.boundary.Radius, restored.boundary.Radius) == (2, 3)
+    else:
+        assert (item.Weights, restored.Weights) == ((1, 2, 1), (1, 4, 1))
+    detail = result["error_detail"]
+    assert detail["code"] == "EXECUTION_UNKNOWN"
+    assert detail["details"]["rollback_status"] == "failed_or_unverified"
+    assert detail["details"]["write_result_unknown"] is True
+    _assert_aud009_blocked(cad, monkeypatch)

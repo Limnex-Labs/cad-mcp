@@ -273,3 +273,119 @@ def test_malformed_worker_state_does_not_poison_local_health(monkeypatch, tmp_pa
         assert health["worker"]["rebind_required"] is True
     finally:
         supervisor.close()
+
+
+def test_aud058_060_061_rebind_and_state(tmp_path, monkeypatch):
+    configure_environment(monkeypatch, tmp_path)
+    s = ToolProcessSupervisor(mode="dxf")
+    try:
+        args = {"params": {"filename": "audit.dxf"}}
+        assert json.loads(s.call("cad_new_drawing", args, write=True))["ok"]
+        before = (s._process, s._generation, s._state.copy(), s._write_unknown)
+        for invalid in (float("nan"), object(), "\ud800"):
+            with pytest.raises(CadMcpError) as err:
+                s.call("cad_draw_line", {"params": {"x1": invalid}}, write=True)
+            assert err.value.code == "INVALID_ARGUMENT"
+            assert (s._process, s._generation, s._state, s._write_unknown) == before
+        for value in (None, 1, "false"):
+            with pytest.raises(ValueError):
+                s._accept_state({"mode": "acad", "document_open": False, "write_result_unknown": value})
+            assert s._state == before[2]
+        s._needs_bind = True
+        with pytest.raises(CadMcpError):
+            s.call("cad_open_drawing", args)
+        assert s._needs_bind
+        target = tmp_path / "drawings" / "audit.dxf"
+        args["params"]["filename"] = str(target)
+        accept = s._accept_state
+        s._accept_state = lambda state: accept(dict(state, file=str(tmp_path / "other.dxf")))
+        with pytest.raises(CadMcpError):
+            s.call("cad_open_drawing", args)
+        assert s._needs_bind
+        s._accept_state = accept
+        assert json.loads(s.call("cad_open_drawing", args))["ok"] and not s._needs_bind
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("policy", ["strict", "legacy"])
+def test_aud062_policy(tmp_path, monkeypatch, policy):
+    configure_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("CAD_SEMANTIC_POLICY", policy)
+    s = ToolProcessSupervisor(mode="dxf", semantic_policy=policy)
+    try:
+        for busy in (False, True):
+            if busy:
+                s._busy.set()
+            assert json.loads(s.call("cad_health", {"params": {}}))["semantic_policy"] == policy
+            assert s._process is None
+        s._busy.clear()
+        result = s.call("cad_health", {"params": {"reconnect": True}})
+        assert json.loads(result)["semantic_policy"] == policy
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("phase", ["startup", "sending"])
+def test_aud059_close_race(phase, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    configure_environment(monkeypatch, tmp_path)
+    s = ToolProcessSupervisor(mode="dxf", write_timeout=4)
+    entered = threading.Event()
+    resume = threading.Event()
+    original = isolation.subprocess.Popen
+    created = []
+
+    def start(*a, **kw):
+        process = original(*a, **kw)
+        created.append(process)
+        process.kill = Mock(wraps=process.kill)
+        if phase == "startup":
+            entered.set()
+            assert resume.wait(8)
+        else:
+            original_write = process.stdin.write
+
+            def write(text):
+                entered.set()
+                assert resume.wait(8)
+                return original_write(text)
+
+            process.stdin.write = write
+        return process
+
+    monkeypatch.setattr(isolation.subprocess, "Popen", start)
+    failures = []
+
+    def call():
+        try:
+            s.call("cad_new_drawing", {"params": {"filename": "race"}}, write=True)
+        except CadMcpError as exc:
+            failures.append(exc.code)
+
+    t = threading.Thread(target=call)
+    t.start()
+    try:
+        assert entered.wait(15)
+        threads = [*s._readers] + ([s._sender] if s._sender else [])
+        close = threading.Thread(target=s.close)
+        close.start()
+        for _ in range(1000):
+            if s._closed:
+                break
+            threading.Event().wait(0.001)
+        assert s._closed
+        resume.set()
+        close.join(8)
+        t.join(8)
+        assert not close.is_alive() and not t.is_alive()
+        assert all(not thread.is_alive() for thread in threads)
+        assert created[0].kill.call_count == 1 and s._process is None
+        assert failures == ["EXECUTION_UNKNOWN" if phase == "sending" else "WORKER_UNAVAILABLE"]
+        with pytest.raises(CadMcpError):
+            s.call("cad_new_drawing", {"params": {}}, write=True)
+    finally:
+        resume.set()
+        s.close()
+        t.join(10)

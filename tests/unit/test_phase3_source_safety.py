@@ -362,3 +362,102 @@ def test_pdf_activates_bound_document_and_restores_previous_document(tmp_path, m
     assert backend.acad.ActiveDocument is other
     assert backend.doc.ActiveLayout is previous
     assert model.GetWindowToPlot() == ((1,2),(3,4))
+
+
+@pytest.mark.parametrize("stage", ["publish", "after", "restore"])
+def test_aud027_028_029_clone_guard(tmp_path, monkeypatch, stage):
+    import os
+    from cad_mcp.engineering import templates
+
+    src = tmp_path / "src.dwg"
+    dst = tmp_path / "work.dwg"
+    src.write_bytes(b"source")
+    backend = AcadBackend(tmp_path)
+    original_replace = os.replace
+    real_link = os.link
+
+    def compete(temp, target):
+        Path(target).write_bytes(b"other")
+        real_link(temp, target)
+
+    def fail_restore(temp, target):
+        if dst.read_bytes() == b"source":
+            raise OSError("restore")
+        original_replace(temp, target)
+
+    def connect():
+        if stage == "after":
+            dst.write_bytes(b"other")
+        raise RuntimeError("open")
+
+    if stage == "publish":
+        monkeypatch.setattr(templates.os, "link", compete)
+    if stage == "restore":
+        dst.write_bytes(b"original")
+        monkeypatch.setattr(templates.os, "replace", fail_restore)
+    backend._connect = connect
+    with pytest.raises(Exception) as exc:
+        backend.clone_template_drawing(
+            str(src), dst.name, cad_acad.sha256_file(src), overwrite=stage == "restore"
+        )
+    if stage == "restore":
+        assert exc.value.rollback_status == "failed_or_unverified"
+        backup = next(tmp_path.glob("*.backup.dwg"))
+        assert backup.read_bytes() == b"original" and str(backup) in str(exc.value)
+    else:
+        assert dst.read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("fault", ["cleanup", "during", "publish", "verify"])
+def test_aud030_031_032_export(tmp_path, monkeypatch, fault):
+    import os
+
+    target = tmp_path / "export.dwg"
+    events = []
+    backend = AcadBackend(tmp_path)
+    backend._check_doc = lambda: None
+    backend._block_exists = lambda name: True
+    monkeypatch.setattr(cad_dwt_acad, "_dispatch_array", list)
+    real_hash = cad_dwt_acad.sha256_file
+    if fault == "verify":
+        target.write_bytes(b"old")
+        decoy = tmp_path / f"{target.name}.bak-{real_hash(target)[:12]}"
+        decoy.write_bytes(b"bad")
+        monkeypatch.setattr(
+            cad_dwt_acad,
+            "sha256_file",
+            lambda p: "bad" if p == target and p.read_bytes() == b"new" else real_hash(p),
+        )
+
+    def wblock(name, selection):
+        Path(name).write_bytes(b"new")
+        if fault == "during":
+            target.write_bytes(b"other")
+
+    def delete():
+        events.append("selection")
+        if fault == "cleanup":
+            raise OSError("cleanup")
+
+    def late(*args):
+        target.write_bytes(b"other")
+        raise FileExistsError("other")
+
+    if fault == "publish":
+        monkeypatch.setattr(os, "link", late)
+    selection = SimpleNamespace(AddItems=lambda items: None, Delete=delete)
+    backend.doc = SimpleNamespace(WBlock=wblock, SelectionSets=SimpleNamespace(Add=lambda _: selection))
+    backend.msp = SimpleNamespace(
+        InsertBlock=lambda *_: SimpleNamespace(Delete=lambda: events.append("ref"))
+    )
+    with pytest.raises(Exception) as error:
+        backend.export_block_library(
+            target_path=str(target), block_names=["A", "B"], replace=fault == "verify", dry_run=False
+        )
+    assert events == ["selection", "ref", "ref"]
+    if fault == "cleanup":
+        assert error.value.details["file_published"] and target.read_bytes() == b"new"
+    elif fault == "verify":
+        assert target.read_bytes() == b"old" and decoy.read_bytes() == b"bad"
+    else:
+        assert target.read_bytes() == b"other"

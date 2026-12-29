@@ -16,19 +16,7 @@ from cad_mcp.core.contracts import (
 from cad_mcp.engineering.facilities import validate_facility
 from cad_mcp.engineering.network import validate_network
 from cad_mcp.engineering.profile import validate_profile
-from cad_mcp.engineering.schedules import validate_schedule
-
-
-def _get_path(value: Any, path: str) -> Any:
-    current = value
-    for part in path.split("."):
-        if hasattr(current, part):
-            current = getattr(current, part)
-        elif isinstance(current, dict):
-            current = current.get(part)
-        else:
-            return None
-    return current
+from cad_mcp.engineering.schedules import _get_path, validate_schedule
 
 
 def iter_objects(model: EnvironmentModel, target_type: str) -> Iterable[Any]:
@@ -263,7 +251,7 @@ def _apply_artifact_present(
             semantic_ids=[],
         )]
     required_types = rule.parameters.get("required_types", [])
-    if not isinstance(required_types, list):
+    if not isinstance(required_types, list) or any(type(v) not in (str, int, float, bool) for v in required_types):
         return [ValidationIssue(
             severity="error", rule_id="RULE_CONFIGURATION_INVALID",
             message=f"成果规则 {rule.rule_id} 的 required_types 必须是数组",
@@ -284,7 +272,12 @@ def _apply_artifact_present(
             semantic_ids=[model.project_id],
         )]
     if required_types:
-        actual = {_get_path(item, type_field) for item in values}
+        fields = [_get_path(item, type_field) for item in values]
+        if any(v is not None and type(v) not in (str, int, float, bool) for v in fields):
+            return [ValidationIssue(
+                severity="error", rule_id="RULE_CONFIGURATION_INVALID",
+                message=f"成果规则 {rule.rule_id} 的 {type_field} 必须返回标量", semantic_ids=[])]
+        actual = set(fields)
         missing = [item for item in required_types if item not in actual]
         if missing:
             return [ValidationIssue(
@@ -295,7 +288,8 @@ def _apply_artifact_present(
     return []
 
 
-def apply_rule(rule: RuleDefinition, model: EnvironmentModel) -> List[ValidationIssue]:
+def apply_rule(rule: RuleDefinition, model: EnvironmentModel, *,
+               network_issues: Sequence[ValidationIssue] | None = None) -> List[ValidationIssue]:
     items = list(iter_objects(model, rule.target_type))
     if rule.operator == "required":
         return _apply_required(rule, items)
@@ -324,16 +318,15 @@ def apply_rule(rule: RuleDefinition, model: EnvironmentModel) -> List[Validation
                 message=f"规则 {rule.rule_id} 当前不支持自定义参数，已停止以避免静默忽略",
                 semantic_ids=[],
             )]
-        network_issues = [issue for system in model.network_systems
-                          for issue in validate_network(system)]
-        prefix = "NETWORK_"
+        if network_issues is None:
+            network_issues = [issue for system in model.network_systems for issue in validate_network(system)]
         if rule.operator == "connectivity":
             allowed = {"NETWORK_MISSING_ENDPOINT_NODE", "NETWORK_START_POINT_MISMATCH",
                        "NETWORK_END_POINT_MISMATCH", "NETWORK_ISOLATED_NODE",
                        "NETWORK_DISCONNECTED_COMPONENTS", "NETWORK_UNMODELED_CROSSING"}
         else:
             allowed = {"NETWORK_SLOPE_INCONSISTENT", "NETWORK_REVERSE_SLOPE"}
-        selected = [issue for issue in network_issues if issue.rule_id in allowed]
+        selected = [issue.model_copy(deep=True) for issue in network_issues if issue.rule_id in allowed]
         for issue in selected:
             issue.rule_id = rule.rule_id
             issue.severity = rule.severity
@@ -367,12 +360,26 @@ def validate_model(
     facility_ids = {facility.id for facility in model.facilities}
     network_ids = {system.id for system in model.network_systems}
     profile_ids = {profile.id for profile in model.profiles}
-    annotation_ids = {annotation.id for annotation in model.annotations}
+    annotation_ids = {annotation.id: annotation.view_id for annotation in model.annotations}
+    referenced_profiles = set()
     network_segment_ids = {
         system.id: {segment.id for segment in system.segments}
         for system in model.network_systems
     }
     for view in model.views:
+        referenced_profiles.update(view.profile_ids)
+        unsupported = []
+        if view.view_type != "profile":
+            unsupported.extend(view.profile_ids)
+        if view.view_type == "profile":
+            unsupported.extend(view.facility_ids)
+        if view.view_type not in {"plan", "schematic"}:
+            unsupported.extend(view.network_system_ids)
+        if unsupported:
+            issues.append(ValidationIssue(
+                severity="error", rule_id="VIEW_UNSUPPORTED_REFERENCE",
+                message=f"视图 {view.id} 的类型 {view.view_type} 不支持引用 {unsupported}",
+                semantic_ids=[view.id, *unsupported]))
         for item_id in view.facility_ids:
             if item_id not in facility_ids:
                 issues.append(ValidationIssue(
@@ -401,6 +408,12 @@ def validate_model(
                     message=f"视图 {view.id} 引用了不存在的标注 {item_id}",
                     semantic_ids=[view.id, item_id],
                 ))
+            elif annotation_ids[item_id] != view.id:
+                owner = annotation_ids[item_id]
+                issues.append(ValidationIssue(
+                    severity="error", rule_id="VIEW_ANNOTATION_OWNER",
+                    message=f"视图 {view.id} 引用了归属视图 {owner} 的标注 {item_id}",
+                    semantic_ids=[view.id, item_id, owner]))
     for sheet in model.sheets:
         missing = [view_id for view_id in sheet.view_ids if view_id not in view_ids]
         if missing:
@@ -455,9 +468,13 @@ def validate_model(
             ))
     for facility in model.facilities:
         issues.extend(validate_facility(facility))
-    for system in model.network_systems:
-        issues.extend(validate_network(system))
+    network_issues = [i for system in model.network_systems for i in validate_network(system)]
+    issues.extend(network_issues)
     for profile in model.profiles:
+        if profile.id in referenced_profiles and not profile.series:
+            issues.append(ValidationIssue(
+                severity="error", rule_id="PROFILE_SERIES_REQUIRED",
+                message=f"引用的纵断面 {profile.id} 缺少可绘制序列", semantic_ids=[profile.id]))
         issues.extend(validate_profile(profile))
     for annotation in model.annotations:
         if annotation.view_id not in view_ids:
@@ -470,7 +487,7 @@ def validate_model(
     for schedule in model.schedules:
         issues.extend(validate_schedule(model, schedule))
     for rule in rules:
-        issues.extend(apply_rule(rule, model))
+        issues.extend(apply_rule(rule, model, network_issues=network_issues))
     checked = {
         "facilities": len(model.facilities),
         "network_systems": len(model.network_systems),

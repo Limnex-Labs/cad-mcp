@@ -216,6 +216,8 @@ class DraftingProfileV2(DwtModel):
             "layer_styles", "text_styles", "dimension_styles", "page_setups", "layouts"
         ):
             names = getattr(self, field_name)
+            if len({name.casefold() for name in names}) != len(names):
+                raise ValueError(f"{field_name} 包含大小写等价的重复名称")
             for name in names:
                 if not name or name != name.strip() or len(name) > 255:
                     raise ValueError(f"{field_name} 包含空名称、首尾空格或超长名称")

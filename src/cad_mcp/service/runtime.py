@@ -61,11 +61,16 @@ class _AcadLockProxy:
                     if name not in self._READINESS_EXEMPT_METHODS:
                         self._b._wait_operation_ready()
                     if name in self._MUTATING_METHODS and kwargs.get("dry_run") is not True:
+                        guard = getattr(self._b, "_guard_compatibility_write", None)
+                        if guard and getattr(self._b.doc, "_obj", None) is not None:
+                            return guard(attr, *args, **kwargs)
                         undo_started = self._b._begin_undo()
                     result = attr(*args, **kwargs)
                     self._b._commit_undo(undo_started)
                     return result
                 except Exception as exc:
+                    if getattr(exc, "rollback_status", None) == "failed_or_unverified":
+                        self._b._semantic_write_blocked = True
                     try:
                         self._b._rollback_undo(undo_started)
                     except Exception:

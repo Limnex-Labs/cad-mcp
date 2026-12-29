@@ -232,6 +232,8 @@ class PreviewEnvironmentDrawingInput(ToolInput):
 def cad_preview_environment_drawing(params: PreviewEnvironmentDrawingInput) -> str:
     """只生成和校验操作计划，不写入 CAD。"""
     try:
+        if params.view_ids == []:
+            raise ValueError("view_ids 不能为空数组")
         profile = _resolved_drafting_profile(params.drafting_profile_id)
         report = _validate_environment(
             params.model,
@@ -326,6 +328,8 @@ def _difference_preview(difference: Dict[str, Any]) -> Dict[str, Any]:
 def cad_apply_environment_drawing(params: ApplyEnvironmentDrawingInput) -> str:
     """根据语义 ID 和 XData 增量同步；默认 dry_run，不覆盖无 XData 的手工对象。"""
     try:
+        if params.view_ids == []:
+            raise ValueError("view_ids 不能为空数组")
         profile = _resolved_drafting_profile(params.drafting_profile_id)
         report = _validate_environment(
             params.model,

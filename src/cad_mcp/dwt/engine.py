@@ -277,6 +277,8 @@ def build_plan(
                 })
                 if name.casefold() in {"0", "defpoints"}:
                     conflicts.append({"item": f"layer:{name}", "reason": "保护图层不能删除"})
+                elif existing.get("is_current") is None or existing.get("entity_count") is None:
+                    conflicts.append({"item": f"layer:{name}", "reason": "当前图层或引用数量未核实"})
                 elif existing.get("is_current"):
                     conflicts.append({"item": f"layer:{name}", "reason": "当前图层不能删除"})
                 elif int(existing.get("entity_count") or 0) > 0 and not spec.allow_nonempty:
@@ -400,9 +402,6 @@ def build_plan(
     layouts_update: List[Dict[str, Any]] = []
     layouts_rename: List[Dict[str, Any]] = []
     layouts_delete: List[Dict[str, Any]] = []
-    paper_layout_count = sum(
-        1 for item in layouts.values() if not bool(item.get("is_model"))
-    )
     for name, spec in profile.layouts.items():
         existing = layouts.get(name.casefold())
         source = layouts.get(spec.rename_from.casefold()) if spec.rename_from else None
@@ -415,12 +414,9 @@ def build_plan(
                 })
                 if name.casefold() == "model":
                     conflicts.append({"item": f"layout:{name}", "reason": "保护布局 Model 不能删除"})
-                elif paper_layout_count <= 1:
-                    conflicts.append({
-                        "item": f"layout:{name}",
-                        "reason": "不能删除最后一个图纸空间布局",
-                    })
-                elif spec.require_empty and int(existing.get("user_content_count") or 0) > 0:
+                elif spec.require_empty and existing.get("user_content_count") is None:
+                    conflicts.append({"item": f"layout:{name}", "reason": "布局内容未知"})
+                elif spec.require_empty and existing["user_content_count"] > 0:
                     conflicts.append({
                         "item": f"layout:{name}",
                         "reason": "布局含用户视口或内容且 require_empty=true",
@@ -450,6 +446,23 @@ def build_plan(
                     "item": f"layout:{name}",
                     "reason": "已有布局的页面设置不同，update_existing=false",
                 })
+
+    # 与原生执行顺序一致，先改名、创建，再依次删减。
+    papers = {key for key, item in layouts.items() if not item["is_model"]}
+    for change in layouts_rename:
+        source_name = change["old_name"].casefold()
+        if source_name not in papers:
+            conflicts.append({"item": f"layout:{source_name}", "reason": "改名来源不可用"})
+            continue
+        papers.remove(source_name)
+        papers.add(change["new_name"].casefold())
+    papers.update(change["layout_name"].casefold() for change in layouts_create)
+    for change in layouts_delete:
+        key = change["name"].casefold()
+        if key not in papers or len(papers) <= 1:
+            conflicts.append({"item": f"layout:{key}", "reason": "目标不可用或不能删除最后一个图纸空间布局"})
+        else:
+            papers.remove(key)
 
     page_setups = _index((snapshot.get("page_setups") or {}).get("page_setups", []), "name")
     page_setup_actions: List[Dict[str, Any]] = []
@@ -570,8 +583,9 @@ def register_confirmation(plan: Mapping[str, Any]) -> str:
         preserve_unmanaged=bool(plan["preserve_unmanaged"]),
     )
     with _PREVIEW_LOCK:
-        _prune_previews(now)
+        _PREVIEWS.pop(token, None)
         _PREVIEWS[token] = record
+        _prune_previews(now)
     return token
 
 

@@ -17,6 +17,7 @@ import re
 import time
 import uuid
 from contextvars import ContextVar
+from contextlib import ExitStack
 from functools import wraps
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Sequence, Tuple
@@ -47,6 +48,7 @@ from cad_mcp.core.geometry import (
 from cad_mcp.engineering.templates import (
     TemplateManifest,
     copy_template_source,
+    _Publication,
     load_template_manifest,
     sha256_file,
 )
@@ -229,6 +231,15 @@ def _refresh_com_dispatch(obj):
     return _ComRetryProxy(raw)._retry(rebuild)
 
 
+_BEFORE_WRITE = ContextVar("acad_before_write", default=None)
+
+
+def _before_write() -> None:
+    callback = _BEFORE_WRITE.get()
+    if callback is not None:
+        callback()
+
+
 class _ComRetryProxy:
     """COM 对象代理：AutoCAD 忙（RPC 拒绝/稍后重试）时自动等待并重试。
 
@@ -313,6 +324,7 @@ class _ComRetryProxy:
         return attr
 
     def __setattr__(self, name, value):
+        _before_write()
         # 代理对象不能作为 COM 属性值回传（如 ActiveLayer = 图层），需解包为原生对象
         if isinstance(value, _ComRetryProxy):
             value = object.__getattribute__(value, "_obj")
@@ -399,6 +411,8 @@ class _ComRetryProxy:
         kwargs = {k: self._unwrap(v) for k, v in kwargs.items()}
         name = _member_name or getattr(fn, "__name__", "")
         read_only = name in self._READ_METHODS
+        if not read_only:
+            _before_write()
         reconcile = None if read_only or kwargs else self._method_reconciler(name, args)
         ret = self._retry(lambda: fn(*args, **kwargs), read_only=read_only, reconcile=reconcile)
         if _is_com_object(ret):
@@ -421,6 +435,8 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
         self.current_path: Optional[Path] = None
         self.active_layer: str = "WALL"
         self._own_document = False   # 该文档是否由本实例新建（用于测试结束清理）
+        self._owned_doc = None
+        self._first_save = False
         self._undo_mark_open = False
         self._template_manifests: Dict[str, TemplateManifest] = {}
 
@@ -545,8 +561,41 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             ) from last_error
         raise RuntimeError(f"AutoCAD 在 {timeout:.0f} 秒内未进入空闲状态，请稍后重试")
 
+    def _guard_compatibility_write(self, method, *args, **kwargs):
+        """推迟到首次 COM 写调用才创建事务，预检异常不能触发撤销。"""
+        from cad_mcp.core.semantics import TRANSACTION_BACKEND, drawing_transaction
+
+        self._require_known_write()
+        if TRANSACTION_BACKEND.get() is self:
+            return method(*args, **kwargs)
+        with ExitStack() as stack:
+            failed = False
+
+            def begin() -> None:
+                nonlocal failed
+                if failed:
+                    raise self._unknown("撤销标记建立失败，已停止派发")
+                _BEFORE_WRITE.set(None)
+                try:
+                    stack.enter_context(drawing_transaction(self))
+                except Exception:
+                    failed = True
+                    _BEFORE_WRITE.set(begin)
+                    raise
+
+            token = _BEFORE_WRITE.set(begin)
+            try:
+                result = method(*args, **kwargs)
+                if failed:
+                    raise self._unknown("撤销组建立失败")
+                return result
+            finally:
+                _BEFORE_WRITE.reset(token)
+
     def _begin_undo(self) -> bool:
         """为单个 MCP 语义操作建立一个 AutoCAD 撤销组。"""
+        if _BEFORE_WRITE.get() is not None:
+            return False
         if self.doc is None or self._undo_mark_open:
             return False
         try:
@@ -642,8 +691,7 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
                 raise
             except Exception:
                 self.acad = None
-                self.doc = None
-                self.msp = None
+                self._clear_binding()
         acad = self._attach_existing_acad()
         if acad is None:
             raise CadMcpError(
@@ -663,8 +711,7 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             raise
         except Exception:
             self.acad = None
-            self.doc = None
-            self.msp = None
+            self._clear_binding()
         raise RuntimeError("无法连接 AutoCAD（实例状态异常），请重启 AutoCAD 后重试")
 
     def _ensure_connected(self) -> None:
@@ -676,32 +723,28 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             except TimeoutError:
                 raise
             except Exception:
-                self.doc = None
-                self.msp = None
+                self._clear_binding()
 
     @staticmethod
     def _document_path(doc) -> Optional[Path]:
         """尽力读取文档完整路径；文档仍在加载或尚未保存时返回 None。"""
         try:
             value = str(doc.FullName or "").strip()
-            return Path(value).resolve() if value else None
+            return Path(value).resolve() if value and Path(value).is_absolute() else None
         except Exception:
             return None
 
-    def _find_open_document(self, acad, expected_path: Path):
-        """从 Documents 集合寻找已打开的目标文件，避免重复 Open。"""
+    def _find_open_document(self, acad, expected_path: Path, *, strict: bool = False):
         expected = expected_path.resolve()
         try:
-            count = int(acad.Documents.Count)
-        except Exception:
-            return None
-        for index in range(count):
-            try:
+            for index in range(int(acad.Documents.Count)):
                 candidate = acad.Documents.Item(index)
-                if self._document_path(candidate) == expected:
+                value = str(candidate.FullName or "").strip()
+                if value and Path(value).is_absolute() and Path(value).resolve() == expected:
                     return candidate
-            except Exception:
-                continue
+        except Exception as exc:
+            if strict:
+                raise PermissionError("无法核实目标文件是否已被占用") from exc
         return None
 
     def _use_doc(self, doc, expected_path: Optional[Path] = None,
@@ -730,13 +773,19 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
                 proxy = candidate if isinstance(candidate, _ComRetryProxy) else _ComRetryProxy(candidate)
                 if expected is not None:
                     candidate_path = self._document_path(proxy)
-                    if candidate_path is not None and candidate_path != expected:
+                    if candidate_path != expected:
                         continue
                 try:
                     modelspace = proxy.ModelSpace
                     _ = modelspace.Count
-                    self.doc = proxy
-                    self.msp = modelspace
+                    layer = proxy.ActiveLayer.Name
+                    if not isinstance(layer, str) or not layer.strip():
+                        raise RuntimeError("无法核实文档活动层")
+                    self._check_writable(proxy)
+                    self.doc, self.msp, self.active_layer = proxy, modelspace, layer
+                    self.current_path = expected
+                    self._own_document = self._first_save = False
+                    self._owned_doc = None
                     return proxy
                 except Exception as exc:
                     last_error = exc
@@ -788,8 +837,7 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
         output = self._safe_path(output_filename, allowed_suffixes=(".dwg",))
         if source == output.resolve():
             raise ValueError("模板源文件与工作副本目标不能是同一个文件")
-        if output.exists() and not overwrite:
-            raise FileExistsError(f"工作副本已存在，未覆盖: {output}")
+        publication = _Publication(output, overwrite)
         if self.acad is not None and self._find_open_document(self.acad, output) is not None:
             raise PermissionError(f"工作副本目标已在 AutoCAD 中打开，未覆盖: {output}")
         self._assert_no_external_lock(output)
@@ -803,14 +851,9 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
         if before_hash.lower() != expected:
             raise ValueError(
                 f"模板源文件 SHA-256 不匹配，未复制；期望 {expected}，实际 {before_hash}")
-        backup_path: Optional[Path] = None
         opened_doc = None
-        if output.exists():
-            backup_path = output.with_name(
-                f".{output.stem}.{uuid.uuid4().hex}.backup.dwg")
-            copy_template_source(output, backup_path, overwrite=False)
         try:
-            copy_template_source(source, output, overwrite=overwrite)
+            copy_template_source(source, output, overwrite=overwrite, publication=publication)
             after_hash = sha256_file(source)
             if before_hash != after_hash:
                 raise RuntimeError("模板源文件在复制过程中发生变化，已停止打开工作副本")
@@ -824,30 +867,21 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             self._use_doc(opened_doc, expected_path=output)
             self.current_path = output
             self._own_document = True
+            self._owned_doc = self.doc
         except Exception as operation_error:
             if opened_doc is not None:
                 try:
                     opened_doc.Close(False)
-                except Exception:
-                    pass
-            rollback_error = None
-            try:
-                if backup_path is None:
-                    output.unlink(missing_ok=True)
-                else:
-                    copy_template_source(backup_path, output, overwrite=True)
-            except Exception as exc:
-                rollback_error = exc
-            if rollback_error is not None:
-                raise RuntimeError(
-                    f"创建工作副本失败，且恢复原目标失败: {rollback_error}") from operation_error
+                except Exception as cleanup:
+                    raise self._unknown(
+                        f"{operation_error}；副本关闭未核实: {cleanup}，保留备份: {publication.backup}"
+                    ) from operation_error
+            publication.restore(operation_error)
+            if publication.backup:
+                publication.backup.unlink()
             raise
-        finally:
-            if backup_path is not None:
-                try:
-                    backup_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        if publication.backup:
+            publication.backup.unlink()
         return {
             "message": "已从外部 DWG 创建并打开工作副本",
             "source_path": str(source),
@@ -1031,11 +1065,13 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
                 scanned += 1
 
         try:
-            current = str(self.doc.ActiveLayer.Name)
+            current = self.doc.ActiveLayer.Name
+            if not isinstance(current, str) or not current.strip():
+                current = None
         except Exception as exc:
             _raise_scan_transport_error(exc)
             current = None
-        unverified: List[str] = []
+        unverified: List[str] = [] if current else ["current_layer"]
         layers: List[Dict[str, Any]] = []
         layer_collection = self.doc.Layers
         for index in range(int(layer_collection.Count)):
@@ -2235,14 +2271,11 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             raise ValueError(f"图块 {name} 已存在")
         if annotative:
             return self._make_annotative_block(name, handles, base_x, base_y)
+        objs = self._batch_sources(handles)
+        if not objs or len({int(e.Handle, 16) for e in objs}) != len(objs):
+            raise ValueError("建块源句柄为空或重复")
+        expected = [self._entity_state_hash(e) for e in objs]
         blk = self.doc.Blocks.Add(_pt(base_x, base_y), name)
-        objs = []
-        for h in handles:
-            e = self._find(h)
-            if e is not None:
-                objs.append(e)
-        if not objs:
-            raise ValueError("没有找到可打包的图元")
         # VARIANT 数组需要原生 COM 对象（代理不能放进数组）；objs 保留代理以便 Delete 也受重试保护
         native_objs = [_ComRetryProxy._unwrap(e) for e in objs]
         arr = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, native_objs)
@@ -2257,6 +2290,13 @@ class AcadBackend(AcadSessionMixin, AcadEditingMixin, AcadMetadataMixin, AcadLay
             raise RuntimeError(
                 "图块定义已创建，但源图元删除不完整，已触发撤销："
                 + "；".join(delete_failures[:8]))
+        ref = self.msp.InsertBlock(_pt(base_x, base_y), name, 1.0, 1.0, 1.0, 0.0)
+        definition = self.doc.Blocks.Item(name)
+        if (ref.Name != name or tuple(ref.InsertionPoint) != (base_x, base_y, 0)
+                or tuple(definition.Origin) != tuple(ref.InsertionPoint)
+                or (ref.XScaleFactor, ref.YScaleFactor, ref.ZScaleFactor, ref.Rotation) != (1, 1, 1, 0)
+                or [self._entity_state_hash(definition.Item(i)) for i in range(definition.Count)] != expected):
+            raise RuntimeError("原位块参照或定义内容核验失败")
         return f"已创建图块 {name}（{len(objs)} 个图元，基点 {base_x},{base_y}）"
 
     def _make_annotative_block(

@@ -162,9 +162,8 @@ class DxfDwtMixin:
             plot = getattr(layout, "plot_settings", None) or obj
             entities = list(layout)
             viewport_count = sum(1 for entity in entities if entity.dxftype() == "VIEWPORT")
-            user_content_count = sum(
-                1 for entity in entities if entity.dxftype() != "VIEWPORT"
-            ) + max(0, viewport_count - 1)
+            builtin = any(e.dxftype() == "VIEWPORT" and e.dxf.get("id") == 1 for e in entities)
+            user_content_count = len(entities) - int(builtin)
             prefix = f"layouts.{name}"
 
             def value(field: str, dxf_name: str, mapper=None):
@@ -261,6 +260,9 @@ class DxfDwtMixin:
         if str(after.dxf.name) != new_name or old_name in self.doc.layers:
             raise RuntimeError("图层改名后读回验证失败")
         if self.active_layer.casefold() == old_name.casefold():
+            self.doc.header["$CLAYER"] = new_name
+            if self.doc.header["$CLAYER"] != new_name:
+                raise RuntimeError("当前层表头更新失败")
             self.active_layer = new_name
         return {"before": old_name, "after": new_name, "verified": True}
 
@@ -273,6 +275,8 @@ class DxfDwtMixin:
         dry_run: bool = True,
     ) -> Dict[str, Any]:
         self._check_doc()
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("图层列表包含重复名称")
         if require_empty and allow_nonempty:
             raise ValueError("require_empty=true 时不能同时 allow_nonempty=true")
         details = {item["name"].casefold(): item for item in self.list_layers_detailed()["layers"]}
@@ -284,7 +288,9 @@ class DxfDwtMixin:
                 reason = "保护图层"
             elif item is None:
                 reason = "图层不存在"
-            elif bool(item.get("is_current")):
+            elif item.get("is_current") is None or item.get("entity_count") is None:
+                reason = "当前图层或引用数量未核实"
+            elif item.get("is_current"):
                 reason = "当前图层"
             elif int(item.get("entity_count") or 0) > 0 and not allow_nonempty:
                 reason = "图层非空；只有 allow_nonempty=true 才允许处理"
@@ -301,21 +307,31 @@ class DxfDwtMixin:
                     ),
                 })
                 continue
-            moved = 0
-            if int(item.get("entity_count") or 0) > 0:
-                for entity in self.doc.entitydb.values():
-                    if not getattr(entity, "is_alive", False):
-                        continue
+            references = [
+                (entity, entity.dxf.layer) for entity in self.doc.entitydb.values()
+                if entity.is_alive and entity.dxf.hasattr("layer")
+                and entity.dxf.layer.casefold() == name.casefold()
+            ]
+            if len(references) != item["entity_count"]:
+                raise RuntimeError("图层引用已变化，请重新预览")
+            moved = len(references)
+            try:
+                for entity, _ in references:
+                    entity.dxf.layer = "0"
+                fresh = next(row for row in self.list_layers_detailed()["layers"]
+                             if row["name"] == item["name"])
+                if fresh["entity_count"] != 0 or fresh["is_current"] is not False:
+                    raise RuntimeError("图层迁移未核实")
+                self.doc.layers.remove(item["name"])
+            except Exception as error:
+                for entity, original in references:
                     try:
-                        if (
-                            entity.dxf.hasattr("layer")
-                            and str(entity.dxf.layer).casefold() == item["name"].casefold()
-                        ):
-                            entity.dxf.layer = "0"
-                            moved += 1
-                    except Exception:
-                        continue
-            self.doc.layers.remove(item["name"])
+                        if entity.dxf.layer != original:
+                            entity.dxf.layer = original
+                    except Exception as recovery:
+                        error.rollback_status = "failed_or_unverified"
+                        error.add_note(f"恢复图层失败: {recovery}")
+                raise
             status = "deleted" if item["name"] not in self.doc.layers else "failed"
             results.append({"name": name, "status": status, "moved_to_layer_0": moved})
             if status == "failed":
@@ -342,8 +358,8 @@ class DxfDwtMixin:
     ) -> Dict[str, Any]:
         self._check_doc()
         results = []
+        rows = list(self.list_layouts_detailed()["layouts"])
         for requested in names:
-            rows = self.list_layouts_detailed()["layouts"]
             papers = [item for item in rows if not item["is_model"]]
             item = next((row for row in rows if row["layout_name"].casefold() == requested.casefold()), None)
             reason = None
@@ -353,11 +369,14 @@ class DxfDwtMixin:
                 reason = "布局不存在"
             elif len(papers) <= 1:
                 reason = "不能删除最后一个图纸空间布局"
-            elif require_empty and int(item.get("user_content_count") or 0) > 0:
+            elif require_empty and item.get("user_content_count") is None:
+                reason = "布局内容未知"
+            elif require_empty and item["user_content_count"] > 0:
                 reason = "布局含用户视口或内容"
             if reason:
                 results.append({"name": requested, "status": "skipped", "reason": reason})
                 continue
+            rows.remove(item)
             if dry_run:
                 results.append({"name": requested, "status": "would_delete"})
             else:

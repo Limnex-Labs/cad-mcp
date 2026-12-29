@@ -297,6 +297,8 @@ class DeleteLayerInput(ToolInput):
 def cad_delete_layer(params: DeleteLayerInput) -> str:
     """按名称预览或删除图层，默认要求为空；非空处理须显式授权，不自动保存。"""
     try:
+        if len({name.casefold() for name in params.names}) != len(params.names):
+            raise ValueError("图层列表包含重复名称")
         return _ok({"ok": True, **_get_backend().delete_layer(
             params.names,
             require_empty=params.require_empty,

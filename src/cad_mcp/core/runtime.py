@@ -19,7 +19,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from pydantic import BaseModel, ValidationError
 
-from cad_mcp.config import load_settings
+from cad_mcp.config import directory_override, load_settings
 
 
 SERVER_NAME = "cad_mcp"
@@ -97,8 +97,10 @@ def setup_logging(
     runtime_dir: Optional[Path] = None,
     *,
     log_dir: Optional[Path] = None,
+    role: str = "server",
 ) -> logging.Logger:
     """Configure stderr and three-file rotating logs once per process."""
+    override = directory_override(os.environ, "CAD_LOG_DIR")
     with _LOGGER_LOCK:
         if getattr(_LOGGER, "_cad_configured", False):
             return _LOGGER
@@ -118,13 +120,11 @@ def setup_logging(
             if runtime_dir is not None
             else load_settings().log_dir
         )
-        resolved_log_dir = Path(
-            os.environ.get("CAD_LOG_DIR", str(default_log_dir))
-        ).expanduser()
+        resolved_log_dir = Path(override or default_log_dir).expanduser()
         try:
             resolved_log_dir.mkdir(parents=True, exist_ok=True)
             file_handler = RotatingFileHandler(
-                resolved_log_dir / "cad_mcp.log",
+                resolved_log_dir / ("cad_mcp.worker.log" if role == "worker" else "cad_mcp.log"),
                 maxBytes=LOG_MAX_BYTES,
                 backupCount=LOG_BACKUP_COUNT,
                 encoding="utf-8",
@@ -239,10 +239,20 @@ def record_error(exc: Exception, operation: str) -> Dict[str, Any]:
         visited.add(model)
         known_fields.update(model.model_fields)
         pending.extend(model.__subclasses__())
-    fields = ([{"type": item["type"], "loc": [part if isinstance(part, int) or part in known_fields else "<key>"
-                                               for part in item["loc"]]}
-               for item in exc.errors(include_url=False, include_context=False, include_input=False)]
-              if isinstance(exc, ValidationError) else [])
+    fields = []
+    safe_errors = []
+    if isinstance(exc, ValidationError):
+        for item in exc.errors(include_url=False, include_input=False):
+            # 未知键本身可能带有输入内容，只返回固定占位名。
+            fallback = "unknown" if item["type"] == "extra_forbidden" else "<key>"
+            location = [part if isinstance(part, int) or part in known_fields else fallback
+                        for part in item["loc"]]
+            field = {"type": item["type"], "loc": location}
+            fields.append(field)
+            constraints = item.get("ctx", {})
+            bounds = [f"{key}={constraints[key]}" for key in ("le", "lt", "ge", "gt", "max_length", "min_length")
+                      if type(constraints.get(key)) in (int, float)]
+            safe_errors.append({**field, "msg": " ".join([hint, *bounds])})
     _LOGGER.error(
         "operation_failed request_id=%s operation=%s code=%s retryable=%s exception_type=%s fields=%s stack=%s",
         error_id,
@@ -263,9 +273,7 @@ def record_error(exc: Exception, operation: str) -> Dict[str, Any]:
     if isinstance(exc, CadMcpError) and exc.details:
         result["details"] = exc.details
     if isinstance(exc, ValidationError):
-        result.setdefault("details", {})["validation_errors"] = exc.errors(
-            include_url=False, include_context=False, include_input=False,
-        )
+        result.setdefault("details", {})["validation_errors"] = safe_errors
     rollback_status = getattr(exc, "rollback_status", None)
     if rollback_status is not None:
         result.setdefault("details", {})["rollback_status"] = rollback_status
@@ -280,7 +288,7 @@ def success_json(payload: Dict[str, Any]) -> str:
 def failure_json(exc: Exception, operation: str) -> str:
     detail = record_error(exc, operation)
     return json.dumps(
-        {"ok": False, "error": str(exc), "error_detail": detail},
+        {"ok": False, "error": detail["hint"] if isinstance(exc, ValidationError) else str(exc), "error_detail": detail},
         ensure_ascii=False,
         indent=2,
         allow_nan=False,
